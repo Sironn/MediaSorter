@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+config.json
+dist/
+build/
+*.spec
+!packaging/MediaSorter.spec
+.impeccable/review/
+.impeccable/build/

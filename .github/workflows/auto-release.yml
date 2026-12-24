@@ -1,0 +1,266 @@
+name: Auto Release
+
+# 正式发布：仅在开发分支 dev 上手动运行。
+# 流程：锁定 SHA → CI 内写入新版本 → 三端全成功 → merge 到 main → 推版本/Tag/Release → 同步 dev。
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "版本升级级别（patch / minor / major）"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mediasorter-auto-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate and calculate version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      source_sha: ${{ steps.meta.outputs.source_sha }}
+    steps:
+      - name: Ensure workflow runs on dev
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/dev" ]; then
+            echo "::error::Auto Release 只能在 dev 分支上运行（当前: $GITHUB_REF）。"
+            exit 1
+          fi
+
+      - name: Checkout dev
+        uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Calculate version and lock commit
+        id: meta
+        env:
+          BUMP: ${{ inputs.bump }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Locked source SHA: $SOURCE_SHA"
+
+          CURRENT="$(python packaging/version.py get)"
+          VERSION="$(python packaging/version.py bump "$BUMP")"
+          echo "Bump=${BUMP}: ${CURRENT} -> ${VERSION}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          if gh release view "v${VERSION}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::Release v${VERSION} 已存在。"
+            exit 1
+          fi
+          if git ls-remote --tags origin "refs/tags/v${VERSION}" | grep -q .; then
+            echo "::error::Tag v${VERSION} 已存在。"
+            exit 1
+          fi
+
+  build-windows:
+    name: Build Windows x64 installer
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout locked commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-build.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-build.txt
+
+      - name: Apply release version in workspace only
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python packaging/version.py set "$VERSION"
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) {
+            choco install nsis -y --no-progress
+          }
+          if (-not (Test-Path $makensis)) { throw "NSIS install failed" }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/build_windows.ps1
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaSorter-windows-x64-v${{ needs.prepare.outputs.version }}
+          path: dist/MediaSorter-${{ needs.prepare.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  build-macos:
+    name: Build macOS ${{ matrix.arch }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: intel
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-15
+    steps:
+      - name: Checkout locked commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-build.txt
+
+      - name: Verify Python architecture
+        run: |
+          python - <<'PY'
+          import platform
+          expected = {"intel": "x86_64", "arm64": "arm64"}["${{ matrix.arch }}"]
+          actual = platform.machine()
+          print(f"python={platform.python_version()} arch={actual} expected={expected}")
+          assert actual == expected, f"runner architecture mismatch: expected {expected}, got {actual}"
+          PY
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-build.txt
+
+      - name: Apply release version in workspace only
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python packaging/version.py set "$VERSION"
+
+      - name: Build macOS ${{ matrix.arch }} DMG
+        run: |
+          chmod +x packaging/build_macos.sh
+          ./packaging/build_macos.sh "${{ matrix.arch }}"
+
+      - name: Upload macOS ${{ matrix.arch }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaSorter-macos-${{ matrix.arch }}-v${{ needs.prepare.outputs.version }}
+          path: dist/MediaSorter-${{ needs.prepare.outputs.version }}-macos-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Merge, tag and publish
+    needs:
+      - prepare
+      - build-windows
+      - build-macos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Merge locked commit into main and publish
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin main dev
+          git checkout -B main origin/main
+
+          if ! git merge --no-ff "$SOURCE_SHA" -m "chore(release): merge dev ${SOURCE_SHA:0:7} for v${VERSION}"; then
+            echo "::error::将锁定的 dev 提交合并进 main 时发生冲突，已中止发布。请人工处理后再运行。"
+            git merge --abort || true
+            exit 1
+          fi
+
+          python3 packaging/version.py set "$VERSION"
+          git add mediasorter/__init__.py
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): bump version to v${VERSION}"
+          fi
+
+          git push origin HEAD:main
+          RELEASE_COMMIT="$(git rev-parse HEAD)"
+          echo "release_commit=$RELEASE_COMMIT" >> "$GITHUB_ENV"
+
+          git tag "v${VERSION}" "$RELEASE_COMMIT"
+          git push origin "v${VERSION}"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: MediaSorter-*-v${{ needs.prepare.outputs.version }}
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls -la release-assets
+          gh release create "v${VERSION}" release-assets/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${RELEASE_COMMIT}" \
+            --title "MediaSorter v${VERSION}" \
+            --generate-notes
+
+      - name: Sync version back to dev
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch origin dev
+          git checkout -B dev origin/dev
+          python3 packaging/version.py set "$VERSION"
+          git add mediasorter/__init__.py
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): sync version to v${VERSION}"
+            git push origin HEAD:dev
+          else
+            echo "dev already at v${VERSION}"
+          fi

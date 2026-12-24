@@ -1,0 +1,368 @@
+"""Pure file and organisation logic for MediaSorter. No Qt imports, easy to test."""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from typing import Any, Iterable
+
+MAX_SLOTS = 8
+DEFAULT_SLOTS = 2
+
+# The actual decoding happens in Qt Multimedia (FFmpeg), Qt imageformats and
+# Pillow. Extensions listed here are recognised and handed to those decoders.
+VIDEO_EXTS = {
+    ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".flv",
+    ".mpg", ".mpeg", ".mpe", ".m2v", ".ts", ".mts", ".m2ts", ".3gp",
+    ".3g2", ".ogv", ".vob", ".asf", ".divx", ".f4v", ".rm", ".rmvb",
+}
+IMAGE_EXTS = {
+    ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".gif", ".webp",
+    ".bmp", ".dib", ".tif", ".tiff", ".ico", ".svg", ".heic", ".heif",
+    ".avif", ".jp2", ".j2k", ".ppm", ".pgm", ".pbm", ".pnm", ".tga",
+    ".pcx", ".qoi",
+}
+ANIMATED_EXTS = {".gif"}
+VECTOR_EXTS = {".svg"}
+
+LABELS = {
+    "jpg": "JPG", "jpeg": "JPEG", "png": "PNG", "gif": "GIF", "webp": "WEBP",
+    "bmp": "BMP", "tif": "TIFF", "tiff": "TIFF", "svg": "SVG", "heic": "HEIC",
+    "heif": "HEIF", "avif": "AVIF", "mp4": "MP4", "m4v": "M4V", "mov": "MOV",
+    "mkv": "MKV", "webm": "WEBM", "avi": "AVI", "wmv": "WMV", "flv": "FLV",
+    "mpg": "MPEG", "mpeg": "MPEG", "ts": "MTS", "mts": "MTS", "m2ts": "M2TS",
+    "3gp": "3GP", "ogv": "OGV", "vob": "VOB", "asf": "ASF",
+}
+
+SLOT_COLORS = [
+    "cobalt", "ochre", "vermilion", "teal",
+    "plum", "forest", "slate", "rose",
+]
+
+
+def ext_of(path: str) -> str:
+    return os.path.splitext(path)[1].lower()
+
+
+def kind_of(path: str) -> str | None:
+    ext = ext_of(path)
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in IMAGE_EXTS:
+        return "image"
+    return None
+
+
+def label_of(path: str) -> str:
+    ext = ext_of(path).lstrip(".")
+    return LABELS.get(ext, ext.upper())
+
+
+def format_size(num: int) -> str:
+    value = float(max(0, num))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            if unit == "B":
+                return f"{int(value)} B"
+            if value >= 100:
+                return f"{value:.0f} {unit}"
+            text = f"{value:.1f}".rstrip("0").rstrip(".")
+            return f"{text} {unit}"
+        value /= 1024
+    return f"{num} B"
+
+
+def natural_key(text: str) -> list[Any]:
+    """Sort IMG_2 before IMG_10 without depending on locale."""
+    parts = re.split(r"(\d+)", text.casefold())
+    return [int(p) if p.isdigit() else p for p in parts]
+
+
+def is_media_file(path: str) -> bool:
+    return kind_of(path) is not None and os.path.isfile(path)
+
+
+def _walk_media(folder: str) -> Iterable[str]:
+    """Yield supported non-hidden files inside a folder in deterministic order."""
+    for root, dirs, files in os.walk(folder, topdown=True, followlinks=False):
+        dirs[:] = sorted(
+            (
+                d for d in dirs
+                if not d.startswith(".") and not os.path.islink(os.path.join(root, d))
+            ),
+            key=natural_key,
+        )
+        for name in sorted(files, key=natural_key):
+            if name.startswith("."):
+                continue
+            full = os.path.join(root, name)
+            if os.path.isfile(full) and kind_of(full):
+                yield full
+
+
+def scan_paths(paths: Iterable[str]) -> dict[str, Any]:
+    """Expand files and folders into a deduplicated, ordered scan result."""
+    items: list[str] = []
+    seen: set[str] = set()
+    ignored = 0
+    errors: list[str] = []
+
+    def add(p: str) -> None:
+        nonlocal ignored
+        if not p:
+            return
+        real = os.path.realpath(p)
+        if real in seen:
+            return
+        if os.path.isfile(real) and kind_of(real):
+            seen.add(real)
+            items.append(real)
+        else:
+            ignored += 1
+
+    for raw in paths:
+        if not raw:
+            continue
+        path = os.path.abspath(os.path.expanduser(raw))
+        if not os.path.exists(path):
+            errors.append(f"找不到：{os.path.basename(path) or path}")
+            ignored += 1
+            continue
+        if os.path.isdir(path):
+            for found in _walk_media(path):
+                add(found)
+        elif os.path.isfile(path):
+            add(path)
+        else:
+            ignored += 1
+
+    return {"items": items, "ignored": ignored, "errors": errors}
+
+
+def make_item(path: str) -> dict[str, Any]:
+    real = os.path.abspath(path)
+    try:
+        st = os.stat(real)
+        size = st.st_size
+        mtime_ns = st.st_mtime_ns
+    except OSError:
+        size = 0
+        mtime_ns = 0
+    return {
+        "path": real,
+        "name": os.path.basename(real),
+        "ext": ext_of(real).lstrip("."),
+        "label": label_of(real),
+        "kind": kind_of(real) or "image",
+        "size": size,
+        "sizeLabel": format_size(size),
+        "mtime": mtime_ns,
+    }
+
+
+def unique_destination(folder: str, filename: str) -> str:
+    """Return a non-existing path in folder, adding ' (2)', ' (3)' as needed."""
+    candidate = os.path.join(folder, filename)
+    if not os.path.lexists(candidate):
+        return candidate
+    stem, suffix = os.path.splitext(filename)
+    if not stem:
+        stem, suffix = filename, ""
+    counter = 2
+    while True:
+        candidate = os.path.join(folder, f"{stem} ({counter}){suffix}")
+        if not os.path.lexists(candidate):
+            return candidate
+        counter += 1
+
+
+class MoveError(Exception):
+    """A move/delete failure whose message is suitable for the UI."""
+
+
+def _move_across(src: str, dst: str) -> None:
+    """Copy then remove when source and destination are on different volumes."""
+    shutil.copy2(src, dst)
+    try:
+        os.remove(src)
+    except OSError:
+        try:
+            os.remove(dst)
+        except OSError:
+            pass
+        raise
+
+
+def move_file(src: str, target_folder: str) -> tuple[str, bool]:
+    """Move src into target_folder without overwriting.
+
+    Returns (destination_path, was_renamed_for_collision).
+    """
+    if not os.path.exists(src):
+        raise MoveError("文件已经不存在，可能被其他程序移走了")
+    if not os.path.isdir(target_folder):
+        raise MoveError("找不到绑定的文件夹，请重新绑定")
+
+    src_real = os.path.realpath(src)
+    target_real = os.path.realpath(target_folder)
+    if os.path.dirname(src_real) == target_real:
+        raise MoveError("它已经在这个文件夹里了")
+
+    filename = os.path.basename(src)
+    renamed = os.path.lexists(os.path.join(target_folder, filename))
+    dst = unique_destination(target_folder, filename)
+    try:
+        try:
+            os.rename(src, dst)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            _move_across(src, dst)
+    except OSError as exc:
+        raise MoveError(f"移动失败：{exc.strerror or exc}") from exc
+    return dst, renamed
+
+
+def move_back(dst: str, src: str) -> None:
+    """Undo a move. Refuses to overwrite an occupied source path."""
+    if not os.path.exists(dst):
+        raise MoveError("目标位置的文件已不存在")
+    if os.path.lexists(src):
+        raise MoveError("原位置已有同名文件，无法撤销")
+    parent = os.path.dirname(src)
+    if not os.path.isdir(parent):
+        raise MoveError("原来的文件夹已不存在")
+    try:
+        try:
+            os.rename(dst, src)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            _move_across(dst, src)
+    except OSError as exc:
+        raise MoveError(f"撤销失败：{exc.strerror or exc}") from exc
+
+
+def trash_file(path: str) -> None:
+    """Move a file to the OS trash. Raises MoveError on failure."""
+    if not os.path.exists(path):
+        raise MoveError("文件已经不存在")
+    try:
+        from send2trash import send2trash
+    except Exception as exc:
+        raise MoveError("未安装系统废纸篓支持，无法删除") from exc
+    try:
+        send2trash(os.path.normpath(path))
+    except Exception as exc:
+        raise MoveError(f"无法移到系统废纸篓：{exc}") from exc
+
+
+# ------------------------------ settings ------------------------------
+
+def config_dir() -> str:
+    override = os.environ.get("MEDIASORTER_CONFIG_DIR")
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    if sys.platform == "darwin":
+        return os.path.join(
+            os.path.expanduser("~/Library/Application Support"), "MediaSorter"
+        )
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        return os.path.join(base, "MediaSorter")
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "mediasorter")
+
+
+def config_path() -> str:
+    return os.path.join(config_dir(), "config.json")
+
+
+def default_settings() -> dict[str, Any]:
+    return {
+        "version": 1,
+        "slots": [{"path": ""} for _ in range(DEFAULT_SLOTS)],
+        "window": None,
+        "volume": 0.8,
+        "muted": False,
+        "last_dir": "",
+    }
+
+
+def sanitize_settings(raw: Any) -> dict[str, Any]:
+    base = default_settings()
+    if not isinstance(raw, dict):
+        return base
+
+    slots_in = raw.get("slots")
+    if isinstance(slots_in, list):
+        slots: list[dict[str, str]] = []
+        for entry in slots_in[:MAX_SLOTS]:
+            shortcut = ""
+            if isinstance(entry, dict) and isinstance(entry.get("path", ""), str):
+                path = entry.get("path", "")
+                sc = entry.get("shortcut", "")
+                if isinstance(sc, str):
+                    shortcut = sc.strip()
+            elif isinstance(entry, str):
+                path = entry
+            else:
+                continue
+            slot = {"path": os.path.expanduser(path) if path else ""}
+            if shortcut:
+                slot["shortcut"] = shortcut
+            slots.append(slot)
+        base["slots"] = slots
+
+    win = raw.get("window")
+    if isinstance(win, dict):
+        try:
+            base["window"] = {
+                "x": int(win["x"]),
+                "y": int(win["y"]),
+                "w": max(900, int(win["w"])),
+                "h": max(620, int(win["h"])),
+                "maximized": bool(win.get("maximized", False)),
+            }
+        except (KeyError, TypeError, ValueError):
+            base["window"] = None
+
+    vol = raw.get("volume", 0.8)
+    if isinstance(vol, (int, float)) and not isinstance(vol, bool):
+        base["volume"] = max(0.0, min(1.0, float(vol)))
+    base["muted"] = bool(raw.get("muted", False))
+    last = raw.get("last_dir", "")
+    base["last_dir"] = last if isinstance(last, str) and os.path.isdir(last) else ""
+    return base
+
+
+def load_settings(path=None):
+    p = path or config_path()
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return sanitize_settings(json.load(f))
+    except (OSError, ValueError):
+        return default_settings()
+
+
+def save_settings(settings, path=None):
+    p = path or config_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    payload = sanitize_settings(settings)
+    fd, tmp = tempfile.mkstemp(prefix=".config-", suffix=".json", dir=os.path.dirname(p))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+

@@ -1,0 +1,58 @@
+# Design System — MediaSorter
+
+## Direction
+
+**蓝线选片台 / Cobalt Contact Desk.** A cool, paper-grey sorting desk holding one deep carbon viewing stage. Cobalt is the only accent: it behaves like a blue grease-pencil mark from a contact sheet — active frame, primary action, progress rule, crop marks, and the completion stamp. Supporting slot colours (ochre, vermilion, teal, plum, forest, slate, rose) exist only as destination identities.
+
+- **Scene:** a daylight desk beside a dim viewing monitor; paper and ink dominate, imagery supplies the colour.
+- **Mode:** Operate. Familiar tool controls, precise spacing, no decorative motion beyond state transitions.
+- **Signature elements:** cut-corner crop marks around the stage, contact-sheet filmstrip, numbered slip buttons for destinations, printed batch receipt with a rotated cobalt stamp.
+
+## Tokens
+
+| Role | Value | Use |
+| --- | --- | --- |
+| paper | `#E7EAE5` | app ground, welcome, receipts/gaps |
+| surfaceHigh | `#FCFCF9` | board, dialog, slot buttons |
+| deck | `#F5F6F2` | image deck background |
+| ink | `#121719` | primary text, brand tile |
+| inkSoft | `#445155` | supporting copy |
+| inkFaint | `#748083` | metadata, helper text |
+| line / lineStrong | `#CFD6CF` / `#B3BDB6` | hairlines, borders |
+| cobalt | `#254FD8` | primary action, active frame, progress |
+| cobaltDeep | `#1B3EB2` | pressed/accent text |
+| cobaltSoft | `#DCE5FB` | format chip, step keys |
+| cobaltBright | `#7E9BFF` | dark-stage accent (seek fill, loading dash) |
+| stage | `#0A0D0F` | media stage / video film cell |
+| cream | `#F7F3EA` | text and glyphs on cobalt/dark |
+| danger | `#BB442E` | delete confirm, destructive states |
+| success | `#1F7658` | local-only status dot |
+
+Slot palette: cobalt `#254FD8`, ochre `#A96E18`, vermilion `#C24E2E`, teal `#1B7670`, plum `#6E4DA3`, forest `#3D7349`, slate `#486378`, rose `#AC4767`.
+
+## Type & Shape
+
+- One UI family: system sans stack (PingFang SC / Microsoft YaHei UI / Noto Sans CJK SC), fixed pixel scale: 54/46 display, 20 section, 17–19 titles, 13.5–15 body/buttons, 12 metadata, 10–11 mono micro-labels.
+- Data/timecode/mono: Menlo (macOS), Consolas (Windows), DejaVu Sans Mono (Linux).
+- Radii: 3–4 thumbnail keys and tags, 5–6 buttons/slots, 8–10 boards/dialogs. Borders are 1 px hairlines; no one-sided accent bars.
+- Shadows carry offset + blur (RectangularShadow); welcome board blur 34, offset y 14.
+
+## Components & States
+
+- **AppButton** variants: primary, secondary, ghost, quietDanger, danger, dark, onDark. States: default, hover, pressed, disabled (grey fill/tint, never accent), focus ring 2 px cobalt outside control. Transparent bases use the hover hue at alpha 0 (e.g. quietDanger = dangerSoft at 0 alpha), so the 110 ms color transition never interpolates through black.
+- **SlotButton**: 166×48 numbered colour chip + folder name + helper line + kebab. Unbound: white card, “绑定文件夹 / 点击选择目标文件夹”. Unavailable: danger-tinted card with rebind hint. Hover border takes slot colour; hover shows custom tooltip with the shortcut key (`1`–`8`) and destination (“移入「旅行精选」” / “绑定文件夹”). Right-click anywhere opens the bind/change/clear/remove menu.
+- **SlotMenu**: 192 px popup above the button, 32 px rows, destructive remove in danger; Esc/outside click closes.
+- **Filmstrip**: 112×82 dark film cells (`stage #0A0D0F`), index tag top-left, active cobalt border + wash ring. Photos use `PreserveAspectFit` so ultra-wide panoramas stay whole and light/transparent images sit on a dark mat; a 1 px translucent or 2 px cobalt border is drawn *above* the image so pale images never erase the frame. Videos show an asynchronously extracted, disk-cached cover frame with `PreserveAspectFit` (whole frame, black bars, never cropped) under the sprocket-hole treatment, dim scrim and play ring; before the cover arrives (or on decode failure) the cell falls back to a plain film cell. Centre-on-current.
+- **MediaStage**: black stage, PreserveAspectFit, top-left “PHOTO/VIDEO · FORMAT” chip, video transport overlay (timeline, timecodes, mute, volume), loading dash, explicit error state with title + recovery copy. Video load never calls play: the media player stays paused at 0 and the cached cover frame is shown as a still poster until the user deliberately presses 开始 (no autoplay, no audio blip).
+- **ShortcutDialog**: modal 440 px sheet with keyboard chip + “设置快捷键” title and current-shortcut keycap, slot label, 86 px capture pad (paper → cobalt focus border; shows the pressed combo in mono 22 px), conflict line in danger color, and a footer with 恢复默认 / 取消 / 保存. Captures single keys and modifier combos, ignores pure modifier presses, Esc cancels; saving is disabled while a key conflicts or none is captured.
+- **ConfirmDialog**: modal with dim scrim, title row with danger key, explanation, filename slip, footer hint “Esc 取消 · Enter 确认”, secondary cancel + danger confirm; Return/Enter activates the default confirm action, Esc cancels.
+- **Toast**: 40 px dark capsule at top centre, semantic icon tint, auto-dismiss 2.6 s.
+- **Welcome**: one full-page paper mat with cobalt corner crop marks, no illustration or grid motif. Content is horizontally and vertically centred: a bold static instruction (“拖入文件，开始整理。”), a small “照片 · 视频 · 整个文件夹” qualifier, and two real buttons (“选择文件” primary, “选择文件夹” secondary) on one centred row. No paragraphs, footer lists, images, decorative tiles or extra CTA. Global drag veil covers everything with cobalt outline and drop instruction.
+- **Workspace deck**: four stacked zones, in order — (1) slim header with “待整理 N 项” left and “整理进度” hairline bar + clickable count right; the count toggles between `handled / total` and `Math.round(ratio*100)%` on click (hover wash, underline, tooltip explaining the toggle); (2) filmstrip, 112×82 frames with labels, vertically centred so labels clear; (3) fixed action row (上一个, 开始/暂停, 下一个 │ 移除, 删除); (4) custom destination row (slot buttons + `+`/`−` at far right). Rows 3 and 4 never share a line.
+- **Tooltip (`TipBubble`)**: custom dark capsule `#151D20`, 6 px radius, 1 px `rgba(255,255,255,.14)` border, cream 12 px action label + optional 20 px keycap chip (`rgba(255,255,255,.12)` fill, `#DFE7FF` mono 10 px shortcut). Opens after ~420 ms hover, flips below top-bar buttons, clamps inside the window horizontally; never native tooltips.
+- **Slot menu**: right-click or `⋯` opens the same 192 px popup above the button. It opens with a paper-tinted header reading “快捷键” + keycap (the current shortcut display, native symbols like `⌘A` or default digits), separated by a hairline, then the action rows: 绑定/更改文件夹…, 设置快捷键… (keyboard icon), 清除绑定, 移除此按钮.
+
+## Motion
+
+110–200 ms color/width transitions, ease-out; loading dash loops while waiting; no entrance choreography. Product loads straight into the task.
+- **Finished**: brand-only header, vertically centred left column with headline “这一批，归位了。”, one 18 px hint “拖入文件，继续下一批。” and exactly two buttons (继续整理 primary, 回到开始页 secondary). Right side holds the rotated batch receipt with numeric rows and cobalt stamp. No paragraphs, privacy footer, status copy, folder picker or undo link on this surface.
