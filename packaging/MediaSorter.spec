@@ -155,7 +155,7 @@ if IS_MAC:
             "CFBundleShortVersionString": VERSION,
             "CFBundleVersion": VERSION,
             "NSHighResolutionCapable": True,
-            "LSMinimumSystemVersion": "11.0",
+            "LSMinimumSystemVersion": "12.0",
             "LSApplicationCategoryType": "public.app-category.photography",
             "NSHumanReadableCopyright": "MediaSorter",
         },

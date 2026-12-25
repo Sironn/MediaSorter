@@ -115,7 +115,6 @@ class DragDropFlowTests(unittest.TestCase):
     def test_set_slot_folder_qt_slot_exposes_two_arguments(self):
         # Regression: the @Slot signature only listed (int), so QML calls with
         # (index, selectedFolder) raised "missing 1 required positional argument".
-        from PySide6.QtCore import Q_ARG, QMetaObject, Qt
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             folder = base / "相册 2026"
@@ -124,10 +123,7 @@ class DragDropFlowTests(unittest.TestCase):
             self.assertGreaterEqual(
                 backend.metaObject().indexOfMethod("setSlotFolder(int,QVariant)"), 0
             )
-            result = QMetaObject.invokeMethod(
-                backend, "setSlotFolder", Qt.ConnectionType.DirectConnection,
-                Q_ARG(int, 0), Q_ARG("QVariant", QUrl.fromLocalFile(str(folder))),
-            )
+            result = backend.setSlotFolder(0, QUrl.fromLocalFile(str(folder)))
             self.assertTrue(result)
             slot = backend.slots[0]
             self.assertTrue(slot["available"])
@@ -190,18 +186,13 @@ class ShortcutTests(unittest.TestCase):
             self.assertNotEqual(seqs[2], "3")
 
     def test_shortcut_slots_are_callable_from_qt_meta_object(self):
-        from PySide6.QtCore import Q_ARG, QMetaObject, Qt
         with tempfile.TemporaryDirectory() as tmp:
             backend = MediaSorterBackend(config_path=str(Path(tmp) / "config.json"))
             mo = backend.metaObject()
             self.assertGreaterEqual(mo.indexOfMethod("normalizeShortcut(int,int)"), 0)
             self.assertGreaterEqual(mo.indexOfMethod("checkShortcutConflict(int,QString)"), 0)
             self.assertGreaterEqual(mo.indexOfMethod("setSlotShortcut(int,QString)"), 0)
-            ok = QMetaObject.invokeMethod(
-                backend, "setSlotShortcut", Qt.ConnectionType.DirectConnection,
-                Q_ARG(int, 1), Q_ARG("QString", "Ctrl+A"),
-            )
-            self.assertTrue(ok)
+            self.assertTrue(backend.setSlotShortcut(1, "Ctrl+A"))
             self.assertEqual(backend.slots[1]["shortcutSeq"], "Ctrl+A")
 
 

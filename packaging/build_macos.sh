@@ -22,6 +22,8 @@ if [ ! -d "$APP" ]; then
   exit 1
 fi
 
+"$PY" packaging/check_min_os.py "$APP" 12.0
+
 # Ad-hoc signature so the bundle is internally consistent; not notarized.
 codesign --force --deep --sign - "$APP"
 
