@@ -154,11 +154,72 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(loaded["window"]["w"], 900)
             self.assertEqual(loaded["window"]["h"], 620)
 
+    def test_new_setting_defaults_and_sanitize(self):
+        defaults = core.default_settings()
+        self.assertFalse(defaults["remember_progress"])
+        self.assertEqual(defaults["drop_mode"], "append")
+        self.assertTrue(defaults["confirm_delete"])
+
+        cleaned = core.sanitize_settings({
+            "remember_progress": "yes",
+            "drop_mode": "merge",
+            "confirm_delete": "no",
+        })
+        self.assertFalse(cleaned["remember_progress"])
+        self.assertEqual(cleaned["drop_mode"], "append")
+        self.assertTrue(cleaned["confirm_delete"])
+
+        cleaned = core.sanitize_settings({
+            "remember_progress": True,
+            "drop_mode": "replace",
+            "confirm_delete": False,
+        })
+        self.assertTrue(cleaned["remember_progress"])
+        self.assertEqual(cleaned["drop_mode"], "replace")
+        self.assertFalse(cleaned["confirm_delete"])
+
     def test_corrupt_file_falls_back(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "config.json"
             p.write_text("{not json")
             self.assertEqual(core.load_settings(str(p)), core.default_settings())
+
+
+class ProgressTests(unittest.TestCase):
+    def test_progress_path_sits_next_to_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = str(Path(tmp) / "config.json")
+            self.assertEqual(core.progress_path(cfg), str(Path(tmp) / "progress.json"))
+
+    def test_round_trip_and_sanitize(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = str(Path(tmp) / "progress.json")
+            record = {
+                "version": 1,
+                "saved_at": 123.9,
+                "pending": ["/a.jpg", "/a.jpg", "  ", "/b.mp4"],
+                "current": "/b.mp4",
+                "counts": {"moved": 2.8, "deleted": -3, "removed": True},
+            }
+            core.save_progress(record, p)
+            loaded = core.load_progress(p)
+            self.assertEqual(loaded["pending"], ["/a.jpg", "/b.mp4"])
+            self.assertEqual(loaded["current"], "/b.mp4")
+            self.assertEqual(loaded["saved_at"], 123)
+            self.assertEqual(loaded["counts"], {"moved": 2, "deleted": 0, "removed": 0})
+
+    def test_empty_or_invalid_progress_clears_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "progress.json"
+            core.save_progress({"pending": ["/a.jpg"]}, str(p))
+            self.assertTrue(p.exists())
+            core.save_progress({"pending": []}, str(p))
+            self.assertFalse(p.exists())
+            p.write_text("{broken")
+            self.assertIsNone(core.load_progress(str(p)))
+            core.clear_progress(str(p))
+            self.assertFalse(p.exists())
+            core.clear_progress(str(p))
 
 
 if __name__ == "__main__":

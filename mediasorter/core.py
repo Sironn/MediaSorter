@@ -291,6 +291,9 @@ def default_settings() -> dict[str, Any]:
         "volume": 0.8,
         "muted": False,
         "last_dir": "",
+        "remember_progress": False,
+        "drop_mode": "append",
+        "confirm_delete": True,
     }
 
 
@@ -338,6 +341,13 @@ def sanitize_settings(raw: Any) -> dict[str, Any]:
     base["muted"] = bool(raw.get("muted", False))
     last = raw.get("last_dir", "")
     base["last_dir"] = last if isinstance(last, str) and os.path.isdir(last) else ""
+
+    remember = raw.get("remember_progress", False)
+    base["remember_progress"] = remember if isinstance(remember, bool) else False
+    drop_mode = raw.get("drop_mode", "append")
+    base["drop_mode"] = drop_mode if drop_mode in ("append", "replace") else "append"
+    confirm = raw.get("confirm_delete", True)
+    base["confirm_delete"] = confirm if isinstance(confirm, bool) else True
     return base
 
 
@@ -355,6 +365,100 @@ def save_settings(settings, path=None):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     payload = sanitize_settings(settings)
     fd, tmp = tempfile.mkstemp(prefix=".config-", suffix=".json", dir=os.path.dirname(p))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def progress_path(config_file: str | None = None) -> str:
+    """Store saved session progress next to config.json in its own file."""
+    if config_file:
+        return os.path.join(
+            os.path.dirname(os.path.abspath(config_file)), "progress.json"
+        )
+    return os.path.join(config_dir(), "progress.json")
+
+
+def sanitize_progress(raw: Any) -> dict[str, Any] | None:
+    """Normalise a progress record. Empty/invalid records are discarded."""
+    if not isinstance(raw, dict):
+        return None
+    pending_in = raw.get("pending")
+    if not isinstance(pending_in, list):
+        return None
+    pending: list[str] = []
+    seen: set[str] = set()
+    for entry in pending_in:
+        if not isinstance(entry, str):
+            continue
+        path = entry.strip()
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        pending.append(path)
+    if not pending:
+        return None
+    current = raw.get("current", "")
+    if not isinstance(current, str):
+        current = ""
+    counts_in = raw.get("counts") if isinstance(raw.get("counts"), dict) else {}
+
+    def count(name: str) -> int:
+        value = counts_in.get(name, 0)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return 0
+        return max(0, int(value))
+
+    saved_at = raw.get("saved_at", 0)
+    if isinstance(saved_at, bool) or not isinstance(saved_at, (int, float)):
+        saved_at = 0
+    return {
+        "version": 1,
+        "saved_at": int(saved_at),
+        "pending": pending,
+        "current": current,
+        "counts": {
+            "moved": count("moved"),
+            "deleted": count("deleted"),
+            "removed": count("removed"),
+        },
+    }
+
+
+def load_progress(path: str | None = None) -> dict[str, Any] | None:
+    p = path or progress_path()
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return sanitize_progress(json.load(f))
+    except (OSError, ValueError):
+        return None
+
+
+def clear_progress(path: str | None = None) -> None:
+    p = path or progress_path()
+    try:
+        os.remove(p)
+    except FileNotFoundError:
+        pass
+
+
+def save_progress(record: Any, path: str | None = None) -> None:
+    """Atomically persist a non-empty progress record; clear when empty."""
+    p = path or progress_path()
+    payload = sanitize_progress(record)
+    if payload is None:
+        clear_progress(p)
+        return
+    directory = os.path.dirname(os.path.abspath(p))
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".progress-", suffix=".json", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)

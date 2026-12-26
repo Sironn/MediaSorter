@@ -42,6 +42,24 @@ Item {
         }
     }
 
+    AppButton {
+        objectName: "finishedSettingsButton"
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.topMargin: 25
+        anchors.rightMargin: 40
+        text: ""
+        iconName: "settings"
+        variant: "ghost"
+        iconSize: 16
+        horizPad: 10
+        implicitHeight: 34
+        radius: 6
+        tip: "设置"
+        tipBelow: true
+        onClicked: backend.openSettings()
+    }
+
     RowLayout {
         anchors.fill: parent
         anchors.topMargin: 88

@@ -31,9 +31,10 @@ PATHS = {
     "file": "M6.5 3.5 H14 L18.5 8 V20.5 H6.5 Z M14 3.5 V8 H18.5",
     "keyboard": "M3.5 6.5 H20.5 V17.5 H3.5 Z M7 10 H7.01 M11 10 H11.01 M15 10 H15.01 M19 10 H19.01 M8 14 H16",
     "move": "M4 7.5 C4 6.4 4.9 5.5 6 5.5 H10 L12 7.8 H18 C19.1 7.8 20 8.7 20 9.8 V16.5 C20 17.6 19.1 18.5 18 18.5 H6 C4.9 18.5 4 17.6 4 16.5 Z M9 13 H15 M12.8 10.8 L15 13 L12.8 15.2",
+    "settings": "M12 5.6 A6.4 6.4 0 1 1 11.99 5.6 Z M12 8.9 A3.1 3.1 0 1 1 11.99 8.9 Z M18.6 12 H21 M3 12 H5.4 M12 5.4 V3 M12 18.6 V21 M16.67 16.67 L18.36 18.36 M7.33 16.67 L5.64 18.36 M7.33 7.33 L5.64 5.64 M16.67 7.33 L18.36 5.64",
 }
 FILLED = {"play"}
-WIDTHS = {"pause": 2.7, "dots": 2.8, "check": 2.2, "close": 2.0, "plus": 2.0, "minus": 2.0, "warning": 1.9}
+WIDTHS = {"pause": 2.7, "dots": 2.8, "check": 2.2, "close": 2.0, "plus": 2.0, "minus": 2.0, "warning": 1.9, "settings": 1.7}
 
 for name, d in PATHS.items():
     if name in FILLED:

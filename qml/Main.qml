@@ -17,12 +17,58 @@ Window {
            ? "MediaSorter — " + backend.currentInfo.name : "MediaSorter"
     color: Theme.paper
 
+    property bool dragging: false
+    property bool dragSingleFolder: false
+
     Component.onCompleted: {
         if (backend.windowMaximized) showMaximized()
+        if (backend.startupNotice !== "") {
+            Qt.callLater(function() {
+                restoreToast.show(backend.startupNoticeKind, backend.startupNotice)
+            })
+        }
     }
 
     onClosing: {
         backend.saveWindow(x, y, width, height, visibility === Window.Maximized)
+        backend.flushProgress()
+    }
+
+    function resetDrag() {
+        dragging = false
+        dragSingleFolder = false
+        workspace.updateDrag(false, 0, 0, false)
+    }
+
+    function dragTargetAt(dropX, dropY, singleFolder) {
+        if (backend.page === "welcome" || backend.page === "finished")
+            return { "zone": "list", "slot": -1 }
+        if (backend.page === "workspace") {
+            var p = workspace.mapFromItem(dropArea, dropX, dropY)
+            return workspace.hitTestDrop(p.x, p.y, singleFolder)
+        }
+        return { "zone": "", "slot": -1 }
+    }
+
+    function applyDrag(drag, dropX, dropY, recomputeFolder) {
+        var page = backend.page
+        if (page !== "welcome" && page !== "finished" && page !== "workspace") {
+            resetDrag()
+            drag.accepted = false
+            return
+        }
+        if (recomputeFolder)
+            dragSingleFolder = backend.isSingleFolderDrop(drag.urls)
+        dragging = true
+        if (page === "workspace") {
+            var p = workspace.mapFromItem(dropArea, dropX, dropY)
+            workspace.updateDrag(true, p.x, p.y, dragSingleFolder)
+        } else {
+            workspace.updateDrag(false, 0, 0, false)
+        }
+        var target = dragTargetAt(dropX, dropY, dragSingleFolder)
+        if (target.zone !== "") drag.acceptProposedAction()
+        else drag.accepted = false
     }
 
     Connections {
@@ -51,6 +97,11 @@ Window {
         anchors.fill: parent
         visible: backend.page === "finished"
     }
+    SettingsView {
+        objectName: "settingsPage"
+        anchors.fill: parent
+        visible: backend.page === "settings"
+    }
 
     Toast {
         id: toast
@@ -59,11 +110,22 @@ Window {
         z: 700
     }
 
-    // Drag-anywhere veil
+    Toast {
+        id: restoreToast
+        objectName: "restoreToast"
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: 24
+        anchors.bottomMargin: 24
+        z: 720
+        duration: 4600
+    }
+
+    // Drag-anywhere veil (welcome / finished only; workspace owns its own zones)
     Rectangle {
         anchors.fill: parent
         z: 800
-        visible: dropArea.containsDrag
+        visible: dragging && (backend.page === "welcome" || backend.page === "finished")
         color: Qt.rgba(0.91, 0.93, 0.91, 0.90)
 
         Rectangle {
@@ -88,12 +150,36 @@ Window {
         anchors.fill: parent
         z: 900
         keys: ["text/uri-list"]
-        onEntered: (drag) => { drag.acceptProposedAction() }
+        onEntered: (drag) => {
+            if (!drag.hasUrls) {
+                drag.accepted = false
+                return
+            }
+            applyDrag(drag, drag.x, drag.y, true)
+        }
+        onPositionChanged: (drag) => {
+            if (!drag.hasUrls) return
+            applyDrag(drag, drag.x, drag.y, false)
+        }
+        onExited: resetDrag()
         onDropped: (drop) => {
-            if (drop.hasUrls) {
+            if (!drop.hasUrls) {
+                drop.accepted = false
+                resetDrag()
+                return
+            }
+            var single = backend.isSingleFolderDrop(drop.urls)
+            var target = dragTargetAt(drop.x, drop.y, single)
+            if (target.zone === "slot") {
+                drop.acceptProposedAction()
+                backend.setSlotFolder(target.slot, drop.urls[0])
+            } else if (target.zone === "stage" || target.zone === "list") {
                 drop.acceptProposedAction()
                 backend.handleDrop(drop.urls)
+            } else {
+                drop.accepted = false
             }
+            resetDrag()
         }
     }
 }

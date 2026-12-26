@@ -10,7 +10,10 @@ Popup {
     property string titleText: "删除这个文件？"
     property string bodyText: ""
     property string confirmText: "删除"
+    property string iconName: "trash"
     property bool danger: true
+    property bool showDontAskAgain: false
+    property bool dontAskAgain: false
     property bool accepted: false
 
     signal confirmed()
@@ -26,6 +29,7 @@ Popup {
 
     function openConfirm(fileNameValue) {
         fileName = fileNameValue || ""
+        dontAskAgain = false
         accepted = false
         open()
     }
@@ -74,12 +78,12 @@ Popup {
                     width: 30
                     height: 30
                     radius: 6
-                    color: Theme.dangerSoft
+                    color: root.danger ? Theme.dangerSoft : Theme.cobaltSoft
                     Icon {
                         anchors.centerIn: parent
-                        name: "trash"
+                        name: root.iconName
                         size: 17
-                        color: Theme.danger
+                        color: root.danger ? Theme.danger : Theme.cobalt
                         weight: 1.8
                     }
                 }
@@ -105,7 +109,9 @@ Popup {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.topMargin: 4
-                height: 34
+                visible: root.fileName !== ""
+                Layout.preferredHeight: visible ? 34 : 0
+                implicitHeight: Layout.preferredHeight
                 radius: 4
                 color: Theme.paper
                 Text {
@@ -118,6 +124,49 @@ Popup {
                     font.family: backend.monoFamily
                     font.pixelSize: 11
                     elide: Text.ElideMiddle
+                }
+            }
+
+            Item {
+                objectName: "dontAskAgainRow"
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                visible: root.showDontAskAgain
+                Layout.preferredHeight: visible ? 28 : 0
+                implicitHeight: Layout.preferredHeight
+
+                Rectangle {
+                    id: checkBox
+                    x: 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 16
+                    height: 16
+                    radius: 3
+                    color: root.dontAskAgain ? Theme.cobalt : Theme.surfaceHigh
+                    border.width: 1
+                    border.color: root.dontAskAgain ? Theme.cobalt : Theme.lineStrong
+                    Icon {
+                        anchors.centerIn: parent
+                        visible: root.dontAskAgain
+                        name: "check"
+                        size: 11
+                        color: Theme.cream
+                        weight: 2.2
+                    }
+                }
+                Text {
+                    anchors.left: checkBox.right
+                    anchors.leftMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "删除时不再提示"
+                    color: Theme.inkSoft
+                    font.pixelSize: 12
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.dontAskAgain = !root.dontAskAgain
                 }
             }
         }
@@ -157,7 +206,7 @@ Popup {
                 variant: root.danger ? "danger" : "primary"
                 horizPad: 16
                 strong: true
-                tip: "移入" + backend.trashName + "（默认）"
+                tip: root.confirmText + "（默认）"
                 tipKey: "Enter"
                 onClicked: root.confirmAction()
             }
