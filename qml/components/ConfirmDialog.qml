@@ -23,7 +23,7 @@ Popup {
     focus: true
     width: 430
     padding: 0
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     x: Math.round((parent.width - width) / 2)
     y: Math.round((parent.height - height) / 2)
 
@@ -68,9 +68,11 @@ Popup {
 
         ColumnLayout {
             Layout.fillWidth: true
-            Layout.margins: 26
-            Layout.bottomMargin: 20
-            spacing: 8
+            Layout.leftMargin: 24
+            Layout.rightMargin: 24
+            Layout.topMargin: 22
+            Layout.bottomMargin: 16
+            spacing: 0
 
             RowLayout {
                 spacing: 10
@@ -98,7 +100,7 @@ Popup {
 
             Text {
                 Layout.fillWidth: true
-                Layout.topMargin: 5
+                Layout.topMargin: 8
                 text: root.bodyText
                 color: Theme.inkSoft
                 font.pixelSize: 13
@@ -108,7 +110,7 @@ Popup {
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.topMargin: 4
+                Layout.topMargin: 12
                 visible: root.fileName !== ""
                 Layout.preferredHeight: visible ? 34 : 0
                 implicitHeight: Layout.preferredHeight
@@ -130,9 +132,9 @@ Popup {
             Item {
                 objectName: "dontAskAgainRow"
                 Layout.fillWidth: true
-                Layout.topMargin: 2
+                Layout.topMargin: 16
                 visible: root.showDontAskAgain
-                Layout.preferredHeight: visible ? 28 : 0
+                Layout.preferredHeight: visible ? 24 : 0
                 implicitHeight: Layout.preferredHeight
 
                 Rectangle {
@@ -179,7 +181,10 @@ Popup {
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.margins: 20
+            Layout.leftMargin: 20
+            Layout.rightMargin: 20
+            Layout.topMargin: 14
+            Layout.bottomMargin: 14
             spacing: 8
 
             Text {
@@ -206,8 +211,6 @@ Popup {
                 variant: root.danger ? "danger" : "primary"
                 horizPad: 16
                 strong: true
-                tip: root.confirmText + "（默认）"
-                tipKey: "Enter"
                 onClicked: root.confirmAction()
             }
         }

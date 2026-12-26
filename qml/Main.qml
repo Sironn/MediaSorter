@@ -66,14 +66,33 @@ Window {
         } else {
             workspace.updateDrag(false, 0, 0, false)
         }
-        var target = dragTargetAt(dropX, dropY, dragSingleFolder)
-        if (target.zone !== "") drag.acceptProposedAction()
-        else drag.accepted = false
+        // Keep the drag session alive over the whole window; invalid zones are
+        // rejected on drop instead of refusing move events mid-drag.
+        drag.acceptProposedAction()
+    }
+
+    function handleDropEvent(drop) {
+        if (!drop.hasUrls) {
+            drop.accepted = false
+            return
+        }
+        var single = backend.isSingleFolderDrop(drop.urls)
+        var target = dragTargetAt(drop.x, drop.y, single)
+        if (target.zone === "slot") {
+            drop.acceptProposedAction()
+            backend.setSlotFolder(target.slot, drop.urls[0])
+        } else if (target.zone === "stage" || target.zone === "list") {
+            drop.acceptProposedAction()
+            backend.handleDrop(drop.urls)
+        } else {
+            drop.accepted = false
+        }
     }
 
     Connections {
         target: backend
         function onNotify(kind, message) { toast.show(kind, message) }
+        function onPageChanged() { window.resetDrag() }
     }
 
     Rectangle {
@@ -105,18 +124,17 @@ Window {
 
     Toast {
         id: toast
+        objectName: "toast"
         anchors.horizontalCenter: parent.horizontalCenter
-        y: 68
+        y: 14
         z: 700
     }
 
     Toast {
         id: restoreToast
         objectName: "restoreToast"
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.rightMargin: 24
-        anchors.bottomMargin: 24
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: 14
         z: 720
         duration: 4600
     }
@@ -163,23 +181,11 @@ Window {
         }
         onExited: resetDrag()
         onDropped: (drop) => {
-            if (!drop.hasUrls) {
-                drop.accepted = false
+            try {
+                handleDropEvent(drop)
+            } finally {
                 resetDrag()
-                return
             }
-            var single = backend.isSingleFolderDrop(drop.urls)
-            var target = dragTargetAt(drop.x, drop.y, single)
-            if (target.zone === "slot") {
-                drop.acceptProposedAction()
-                backend.setSlotFolder(target.slot, drop.urls[0])
-            } else if (target.zone === "stage" || target.zone === "list") {
-                drop.acceptProposedAction()
-                backend.handleDrop(drop.urls)
-            } else {
-                drop.accepted = false
-            }
-            resetDrag()
         }
     }
 }

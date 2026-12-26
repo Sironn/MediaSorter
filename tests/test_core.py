@@ -135,6 +135,52 @@ class MoveTests(unittest.TestCase):
         with self.assertRaises(core.MoveError):
             core.trash_file(str(self.src))
 
+    def test_trash_records_path_and_restores(self):
+        trash_dir = Path(self.tmp.name) / "fake-trash"
+        trash_dir.mkdir()
+
+        def fake_send(path):
+            os.rename(path, trash_dir / os.path.basename(path))
+
+        with mock.patch.object(core, "_trash_dirs_for", return_value=[str(trash_dir)]), \
+                mock.patch("send2trash.send2trash", side_effect=fake_send) as send:
+            trashed = core.trash_file(str(self.src))
+        send.assert_called_once()
+        self.assertEqual(trashed, str(trash_dir / "IMG_1.jpg"))
+        self.assertFalse(self.src.exists())
+
+        core.restore_trashed(trashed, str(self.src))
+        self.assertTrue(self.src.exists())
+        self.assertFalse((trash_dir / "IMG_1.jpg").exists())
+        self.assertEqual(self.src.read_bytes(), b"photo-data")
+
+    def test_restore_rejects_occupied_original_or_missing_trash(self):
+        trash_dir = Path(self.tmp.name) / "fake-trash"
+        trash_dir.mkdir()
+        trashed = trash_dir / "IMG_1.jpg"
+        trashed.write_bytes(b"photo-data")
+        with self.assertRaises(core.MoveError) as ctx:
+            core.restore_trashed(str(trashed), str(self.src))
+        self.assertIn("同名文件", str(ctx.exception))
+        with self.assertRaises(core.MoveError) as ctx:
+            core.restore_trashed(str(trash_dir / "missing.jpg"), str(self.src / "new.jpg"))
+        self.assertIn("找不到", str(ctx.exception))
+
+    def test_restore_removes_freedesktop_trashinfo(self):
+        root = Path(self.tmp.name) / "xdg-trash"
+        files = root / "files"
+        info = root / "info"
+        files.mkdir(parents=True)
+        info.mkdir()
+        trashed = files / "IMG_1.jpg"
+        trashed.write_bytes(b"photo-data")
+        marker = info / "IMG_1.jpg.trashinfo"
+        marker.write_text("[Trash Info]\n")
+        self.src.unlink()
+        core.restore_trashed(str(trashed), str(self.src))
+        self.assertTrue(self.src.exists())
+        self.assertFalse(marker.exists())
+
 
 class SettingsTests(unittest.TestCase):
     def test_round_trip_and_sanitize(self):

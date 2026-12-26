@@ -1130,7 +1130,10 @@ class MediaSorterBackend(QObject):
             self.notify.emit("error", str(exc))
             return
 
-        self._undo.append({"src": src, "dst": dst, "index": old_index, "name": item["name"]})
+        self._undo.append({
+            "kind": "move", "src": src, "dst": dst,
+            "index": old_index, "name": item["name"],
+        })
         self._playlist.pop(old_index)
         if self._playlist:
             self._current_index = min(old_index, len(self._playlist) - 1)
@@ -1152,24 +1155,56 @@ class MediaSorterBackend(QObject):
     @Slot()
     def undoLastMove(self) -> None:
         if not self._undo:
-            self.notify.emit("info", "没有可以撤销的移动")
+            self.notify.emit("info", "没有可以撤销的操作")
             return
         action = self._undo[-1]
-        try:
-            core.move_back(action["dst"], action["src"])
-        except core.MoveError as exc:
-            if not os.path.exists(action["dst"]):
+        kind = action.get("kind", "move")
+        if kind == "delete":
+            trashed = action.get("trash", "")
+            try:
+                core.restore_trashed(trashed, action["src"])
+            except core.MoveError as exc:
+                if not trashed or not os.path.exists(trashed):
+                    self._undo.pop()
+                    self.canUndoChanged.emit()
+                self.notify.emit("error", str(exc))
+                return
+            self._undo.pop()
+            item = core.make_item(action["src"])
+            insert_at = max(0, min(len(self._playlist), int(action["index"])))
+            self._playlist.insert(insert_at, item)
+            self._current_index = insert_at
+            self._deleted = max(0, self._deleted - 1)
+            message = f"已从{self.trash_name}恢复「{item['name']}」"
+        elif kind == "remove":
+            if not os.path.isfile(action["src"]):
                 self._undo.pop()
                 self.canUndoChanged.emit()
-            self.notify.emit("error", str(exc))
-            return
-
-        self._undo.pop()
-        item = core.make_item(action["src"])
-        insert_at = max(0, min(len(self._playlist), int(action["index"])))
-        self._playlist.insert(insert_at, item)
-        self._current_index = insert_at
-        self._moved = max(0, self._moved - 1)
+                self.notify.emit("error", "文件已经不存在，无法恢复回列表")
+                return
+            self._undo.pop()
+            item = core.make_item(action["src"])
+            insert_at = max(0, min(len(self._playlist), int(action["index"])))
+            self._playlist.insert(insert_at, item)
+            self._current_index = insert_at
+            self._removed = max(0, self._removed - 1)
+            message = f"已把「{item['name']}」恢复回列表"
+        else:
+            try:
+                core.move_back(action["dst"], action["src"])
+            except core.MoveError as exc:
+                if not os.path.exists(action["dst"]):
+                    self._undo.pop()
+                    self.canUndoChanged.emit()
+                self.notify.emit("error", str(exc))
+                return
+            self._undo.pop()
+            item = core.make_item(action["src"])
+            insert_at = max(0, min(len(self._playlist), int(action["index"])))
+            self._playlist.insert(insert_at, item)
+            self._current_index = insert_at
+            self._moved = max(0, self._moved - 1)
+            message = f"已撤回「{item['name']}」"
 
         self._set_page_error("")
         self._refresh_playlist()
@@ -1178,7 +1213,7 @@ class MediaSorterBackend(QObject):
         self.canUndoChanged.emit()
         self.sessionChanged.emit()
         self._sync_progress_after_change()
-        self.notify.emit("success", f"已撤回「{item['name']}」")
+        self.notify.emit("success", message)
 
     @Slot()
     def deleteCurrent(self) -> None:
@@ -1188,11 +1223,16 @@ class MediaSorterBackend(QObject):
         item = self._playlist[old_index]
         self._cancel_cover_for(item["path"])
         try:
-            core.trash_file(item["path"])
+            trashed_path = core.trash_file(item["path"])
         except core.MoveError as exc:
             self.notify.emit("error", str(exc))
             return
 
+        self._undo.append({
+            "kind": "delete", "src": item["path"],
+            "trash": trashed_path or "",
+            "index": old_index, "name": item["name"],
+        })
         self._playlist.pop(old_index)
         if self._playlist:
             self._current_index = min(old_index, len(self._playlist) - 1)
@@ -1201,6 +1241,7 @@ class MediaSorterBackend(QObject):
         self._deleted += 1
         self._refresh_playlist()
         self._sync_current()
+        self.canUndoChanged.emit()
         self.sessionChanged.emit()
         self._sync_progress_after_change()
         if not self._playlist:
@@ -1215,6 +1256,10 @@ class MediaSorterBackend(QObject):
         old_index = self._current_index
         item = self._playlist[old_index]
         self._cancel_cover_for(item["path"])
+        self._undo.append({
+            "kind": "remove", "src": item["path"],
+            "index": old_index, "name": item["name"],
+        })
         self._playlist.pop(old_index)
         if self._playlist:
             self._current_index = min(old_index, len(self._playlist) - 1)
@@ -1223,6 +1268,7 @@ class MediaSorterBackend(QObject):
         self._removed += 1
         self._refresh_playlist()
         self._sync_current()
+        self.canUndoChanged.emit()
         self.sessionChanged.emit()
         self._sync_progress_after_change()
         if not self._playlist:

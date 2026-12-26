@@ -93,13 +93,26 @@ class DragDropFlowTests(unittest.TestCase):
             self.assertEqual(len(backend.playlist), 1)
             self.assertEqual(backend.currentInfo["name"], "b.jpg")
             self.assertTrue(a.exists() and b.exists())
-            self.assertFalse(backend.canUndo)
+            self.assertTrue(backend.canUndo)
             self.assertEqual(backend.removedCount, 1)
             backend.removeCurrentFromList()
             self.assertEqual(backend.removedCount, 2)
             self.assertEqual(backend.page, "finished")
             self.assertEqual(len(backend.playlist), 0)
             self.assertEqual(backend.currentInfo, {})
+            self.assertTrue(a.exists() and b.exists())
+
+            backend.undoLastMove()
+            self.assertEqual(backend.page, "workspace")
+            self.assertEqual(len(backend.playlist), 1)
+            self.assertEqual(backend.currentInfo["name"], "b.jpg")
+            self.assertEqual(backend.removedCount, 1)
+            backend.undoLastMove()
+            self.assertEqual(backend.page, "workspace")
+            self.assertEqual([item["name"] for item in backend.playlist], ["a.jpg", "b.jpg"])
+            self.assertEqual(backend.currentInfo["name"], "a.jpg")
+            self.assertEqual(backend.removedCount, 0)
+            self.assertFalse(backend.canUndo)
             self.assertTrue(a.exists() and b.exists())
 
     def test_set_slot_folder_accepts_qurl(self):
@@ -387,6 +400,67 @@ class SettingsProgressTests(unittest.TestCase):
             self.assertFalse(progress.exists())
             backend.flushProgress()
             self.assertFalse(progress.exists())
+
+    def test_delete_is_undoable_and_restores_from_trash(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a, b = self._files(base, "a.jpg", "b.jpg")
+            trash_dir = base / "fake-trash"
+            trash_dir.mkdir()
+
+            def fake_trash(path):
+                dst = trash_dir / os.path.basename(path)
+                os.rename(path, dst)
+                return str(dst)
+
+            backend = MediaSorterBackend(config_path=cfg)
+            self._drop_and_wait(backend, [a, b])
+            with mock.patch.object(core, "trash_file", side_effect=fake_trash):
+                backend.deleteCurrent()
+
+            self.assertFalse(a.exists())
+            self.assertEqual(backend.deletedCount, 1)
+            self.assertEqual([item["name"] for item in backend.playlist], ["b.jpg"])
+            self.assertTrue(backend.canUndo)
+            self.assertEqual(backend.page, "workspace")
+
+            backend.undoLastMove()
+            self.assertTrue(a.exists())
+            self.assertEqual(backend.deletedCount, 0)
+            self.assertEqual([item["name"] for item in backend.playlist], ["a.jpg", "b.jpg"])
+            self.assertEqual(backend.currentInfo["name"], "a.jpg")
+            self.assertFalse(backend.canUndo)
+            self.assertEqual(backend.page, "workspace")
+
+    def test_undo_delete_restores_from_finished_page(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a = self._files(base, "a.jpg")[0]
+            trash_dir = base / "fake-trash"
+            trash_dir.mkdir()
+
+            def fake_trash(path):
+                dst = trash_dir / os.path.basename(path)
+                os.rename(path, dst)
+                return str(dst)
+
+            backend = MediaSorterBackend(config_path=cfg)
+            self._drop_and_wait(backend, [a])
+            with mock.patch.object(core, "trash_file", side_effect=fake_trash):
+                backend.deleteCurrent()
+            self.assertEqual(backend.page, "finished")
+            self.assertEqual(backend.playlist, [])
+            self.assertTrue(backend.canUndo)
+
+            backend.undoLastMove()
+            self.assertEqual(backend.page, "workspace")
+            self.assertEqual([item["name"] for item in backend.playlist], ["a.jpg"])
+            self.assertEqual(backend.deletedCount, 0)
+            self.assertTrue(a.exists())
 
     def test_settings_page_returns_to_source_without_losing_progress(self):
         with tempfile.TemporaryDirectory() as tmp:

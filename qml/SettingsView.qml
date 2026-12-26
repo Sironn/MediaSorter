@@ -66,11 +66,11 @@ Item {
 
     Rectangle {
         id: board
+        objectName: "settingsBoard"
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.top: parent.top
-        anchors.topMargin: 104
+        anchors.verticalCenter: parent.verticalCenter
         width: Math.min(860, root.width - 88)
-        height: Math.min(486, root.height - 188)
+        height: settingsContent.implicitHeight + 54
         radius: 12
         color: Theme.surfaceHigh
         border.width: 1
@@ -98,11 +98,13 @@ Item {
         }
 
         ColumnLayout {
-            anchors.fill: parent
+            id: settingsContent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
             anchors.leftMargin: 46
             anchors.rightMargin: 46
             anchors.topMargin: 36
-            anchors.bottomMargin: 30
             spacing: 0
 
             Text {
@@ -234,8 +236,6 @@ Item {
                     onToggled: (next) => backend.setConfirmDelete(next)
                 }
             }
-
-            Item { Layout.fillHeight: true; Layout.preferredWidth: 1 }
         }
     }
 }

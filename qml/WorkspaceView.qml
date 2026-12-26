@@ -11,6 +11,10 @@ Item {
     objectName: "workspaceRoot"
     anchors.fill: parent
 
+    onVisibleChanged: {
+        if (!visible && dragActive) updateDrag(false, 0, 0, false)
+    }
+
     readonly property real deckHeight: Math.max(248, Math.min(276, height * 0.305))
     readonly property var current: backend.currentInfo
     readonly property int total: backend.playlist.length
@@ -157,13 +161,17 @@ Item {
         shortcutDialog.openFor(slotIndex, backend.slots[slotIndex])
     }
 
-    Shortcut { sequences: [StandardKey.Undo]; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: root.requestUndo() }
-    Shortcut { sequence: "Space"; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: stage.togglePlayback() }
-    Shortcut { sequence: "Left"; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: backend.previous() }
-    Shortcut { sequence: "Right"; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: backend.next() }
-    Shortcut { sequence: "Delete"; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: root.requestDelete() }
-    Shortcut { sequence: "Backspace"; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: root.requestDelete() }
-    Shortcut { sequences: ["M"]; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active && stage.canPlay; onActivated: stage.toggleMute() }
+    readonly property bool shortcutBlocked: confirmDialog.opened || clearDialog.opened
+                                            || slotDialog.opened || shortcutDialog.active
+
+    Shortcut { sequences: [StandardKey.Undo]; enabled: root.visible && !root.shortcutBlocked; onActivated: root.requestUndo() }
+    Shortcut { sequence: "Space"; enabled: root.visible && !root.shortcutBlocked; onActivated: stage.togglePlayback() }
+    Shortcut { sequence: "Left"; enabled: root.visible && !root.shortcutBlocked; onActivated: backend.previous() }
+    Shortcut { sequence: "Right"; enabled: root.visible && !root.shortcutBlocked; onActivated: backend.next() }
+    Shortcut { sequence: "Delete"; enabled: root.visible && !root.shortcutBlocked; onActivated: root.requestDelete() }
+    Shortcut { sequence: "Backspace"; enabled: root.visible && !root.shortcutBlocked; onActivated: root.requestDelete() }
+    Shortcut { sequence: "X"; enabled: root.visible && !root.shortcutBlocked; onActivated: root.requestRemove() }
+    Shortcut { sequences: ["M"]; enabled: root.visible && !root.shortcutBlocked && stage.canPlay; onActivated: stage.toggleMute() }
 
     Repeater {
         model: backend.slots
@@ -171,8 +179,7 @@ Item {
             width: 0; height: 0
             Shortcut {
                 sequence: modelData.shortcutSeq || ""
-                enabled: root.visible && modelData.shortcutSeq !== ""
-                         && !confirmDialog.opened && !slotDialog.opened && !shortcutDialog.active
+                enabled: root.visible && modelData.shortcutSeq !== "" && !root.shortcutBlocked
                 onActivated: root.activateSlot(modelData.index)
             }
         }
@@ -302,7 +309,7 @@ Item {
                 fontPx: 12
                 enabled: backend.canUndo
                 Layout.alignment: Qt.AlignVCenter
-                tip: "撤销上一次移动"
+                tip: "撤销上一步操作"
                 tipKey: backend.undoKeyLabel
                 tipBelow: true
                 onClicked: root.requestUndo()

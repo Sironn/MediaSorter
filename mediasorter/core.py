@@ -248,18 +248,210 @@ def move_back(dst: str, src: str) -> None:
         raise MoveError(f"撤销失败：{exc.strerror or exc}") from exc
 
 
-def trash_file(path: str) -> None:
-    """Move a file to the OS trash. Raises MoveError on failure."""
+def _mount_root(path: str) -> str:
+    try:
+        target = os.path.abspath(path)
+        dev = os.lstat(target).st_dev
+    except OSError:
+        return ""
+    cur = target if os.path.isdir(target) else os.path.dirname(target)
+    if not cur:
+        return ""
+    while True:
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return cur
+        try:
+            if os.lstat(parent).st_dev != dev:
+                return cur
+        except OSError:
+            return cur
+        cur = parent
+
+
+def _trash_dirs_for(path: str) -> list[str]:
+    """Candidate directories where send2trash may place the file."""
+    home = os.path.expanduser("~")
+    if sys.platform == "darwin":
+        dirs = [os.path.join(home, ".Trash")]
+        try:
+            if os.lstat(path).st_dev != os.lstat(home).st_dev:
+                root = _mount_root(path)
+                if root:
+                    uid = str(os.getuid())
+                    dirs.append(os.path.join(root, ".Trashes", uid))
+                    dirs.append(os.path.join(root, ".Trash-" + uid))
+        except OSError:
+            pass
+        return dirs
+    xdg = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    dirs = [os.path.join(xdg, "Trash", "files")]
+    try:
+        if os.lstat(path).st_dev != os.lstat(home).st_dev:
+            root = _mount_root(path)
+            if root:
+                uid = str(os.getuid())
+                dirs.append(os.path.join(root, ".Trash-" + uid, "files"))
+                dirs.append(os.path.join(root, ".Trash", uid, "files"))
+    except OSError:
+        pass
+    return dirs
+
+
+def _windows_recycle_snapshot(path: str) -> set[str]:
+    drive, _ = os.path.splitdrive(os.path.abspath(path))
+    base = os.path.join(drive + os.sep if drive else os.sep, "$Recycle.Bin")
+    entries: set[str] = set()
+    try:
+        with os.scandir(base) as sids:
+            for sid in sids:
+                try:
+                    if not sid.is_dir():
+                        continue
+                    with os.scandir(sid.path) as items:
+                        for entry in items:
+                            if entry.name.startswith("$I"):
+                                entries.add(entry.path)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return entries
+
+
+def _trash_snapshot(path: str) -> dict[str, Any]:
+    if os.name == "nt":
+        return {"kind": "win", "entries": _windows_recycle_snapshot(path)}
+    entries: dict[str, set[str]] = {}
+    for directory in _trash_dirs_for(path):
+        try:
+            entries[directory] = set(os.listdir(directory))
+        except OSError:
+            entries[directory] = set()
+    return {"kind": "dirs", "entries": entries}
+
+
+def _find_trashed(path: str, snapshot: dict[str, Any] | None) -> str | None:
+    if not snapshot:
+        return None
+    if snapshot.get("kind") == "win":
+        before = snapshot.get("entries") or set()
+        after = _windows_recycle_snapshot(path)
+        original = os.path.normcase(os.path.abspath(path))
+        for info in sorted(after - before):
+            try:
+                with open(info, "rb") as f:
+                    data = f.read()
+            except OSError:
+                continue
+            if len(data) < 24:
+                continue
+            original_path = data[24:].decode("utf-16-le", errors="ignore").split("\x00", 1)[0]
+            if os.path.normcase(original_path) != original:
+                continue
+            candidate = os.path.join(
+                os.path.dirname(info), "$R" + os.path.basename(info)[2:]
+            )
+            if os.path.exists(candidate):
+                return candidate
+        return None
+
+    new_entries: list[str] = []
+    for directory, before_names in (snapshot.get("entries") or {}).items():
+        try:
+            after_names = set(os.listdir(directory))
+        except OSError:
+            continue
+        for name in sorted(after_names - before_names):
+            full = os.path.join(directory, name)
+            if os.path.exists(full):
+                new_entries.append(full)
+    if not new_entries:
+        return None
+    base = os.path.basename(path)
+    exact = [p for p in new_entries if os.path.basename(p) == base]
+    pool = exact or new_entries
+    if len(pool) == 1:
+        return pool[0]
+    try:
+        return max(pool, key=lambda p: os.lstat(p).st_mtime)
+    except OSError:
+        return None
+
+
+def _cleanup_trash_metadata(trashed_path: str) -> None:
+    try:
+        if os.name == "nt":
+            name = os.path.basename(trashed_path)
+            if name.startswith("$R"):
+                info = os.path.join(
+                    os.path.dirname(trashed_path), "$I" + name[2:]
+                )
+                try:
+                    os.remove(info)
+                except OSError:
+                    pass
+            return
+        parent = os.path.dirname(trashed_path)
+        if os.path.basename(parent) == "files":
+            info = os.path.join(
+                os.path.dirname(parent), "info",
+                os.path.basename(trashed_path) + ".trashinfo",
+            )
+            try:
+                os.remove(info)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def trash_file(path: str) -> str | None:
+    """Move a file to the OS trash and return its trashed path when detectable."""
     if not os.path.exists(path):
         raise MoveError("文件已经不存在")
     try:
         from send2trash import send2trash
     except Exception as exc:
         raise MoveError("未安装系统废纸篓支持，无法删除") from exc
+    norm = os.path.normpath(path)
     try:
-        send2trash(os.path.normpath(path))
+        before = _trash_snapshot(norm)
+    except Exception:
+        before = None
+    try:
+        send2trash(norm)
     except Exception as exc:
         raise MoveError(f"无法移到系统废纸篓：{exc}") from exc
+    try:
+        return _find_trashed(norm, before)
+    except Exception:
+        return None
+
+
+def restore_trashed(trashed_path: str, original_path: str) -> None:
+    """Undo a delete by moving a file from the OS trash back to its original path."""
+    if not trashed_path:
+        raise MoveError("无法定位废纸篓里的文件，不能撤销")
+    if not os.path.exists(trashed_path):
+        raise MoveError("废纸篓里已经找不到这个文件，无法撤销")
+    if not original_path:
+        raise MoveError("缺少原文件路径，无法撤销")
+    if os.path.lexists(original_path):
+        raise MoveError("原位置已有同名文件，无法撤销")
+    parent = os.path.dirname(original_path)
+    if not parent or not os.path.isdir(parent):
+        raise MoveError("原来的文件夹已不存在")
+    try:
+        try:
+            os.rename(trashed_path, original_path)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            _move_across(trashed_path, original_path)
+    except OSError as exc:
+        raise MoveError(f"恢复失败：{exc.strerror or exc}") from exc
+    _cleanup_trash_metadata(trashed_path)
 
 
 # ------------------------------ settings ------------------------------
