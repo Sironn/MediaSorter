@@ -34,5 +34,29 @@ ln -s /Applications build/dmg/Applications
 
 OUT="dist/MediaSorter-${VERSION}-macos-${ARCH}.dmg"
 rm -f "$OUT"
-hdiutil create -volname "MediaSorter" -srcfolder build/dmg -ov -format UDZO "$OUT"
+
+# GitHub macOS runners can sporadically fail hdiutil create with "Resource busy"
+# (XProtect/indexing race). Retry only that transient error.
+sync
+create_dmg() {
+  local attempt=1 err
+  while true; do
+    err="$(mktemp)"
+    if hdiutil create -volname "MediaSorter" -srcfolder build/dmg -ov -format UDZO "$OUT" 2>"$err"; then
+      cat "$err" >&2
+      rm -f "$err"
+      return 0
+    fi
+    cat "$err" >&2
+    if [ "$attempt" -ge 4 ] || ! grep -q "Resource busy" "$err"; then
+      rm -f "$err"
+      return 1
+    fi
+    rm -f "$err" "$OUT"
+    echo "hdiutil create reported Resource busy; retrying ($attempt/3)" >&2
+    sleep $((attempt * 3))
+    attempt=$((attempt + 1))
+  done
+}
+create_dmg
 echo "Built $OUT"
