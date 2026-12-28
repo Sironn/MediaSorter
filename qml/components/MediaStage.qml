@@ -8,6 +8,8 @@ Item {
     id: root
     objectName: "mediaStage"
 
+    signal contextMenuRequested(real x, real y)
+
     property var info: backend.currentInfo
     property bool videoReady: false
     property bool playing: false
@@ -435,6 +437,16 @@ Item {
                 trackColor: Qt.rgba(1, 1, 1, 0.22)
                 onSeek: (ratio) => root.setVolume(ratio)
             }
+        }
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        z: 100
+        acceptedButtons: Qt.RightButton
+        onPressed: (mouse) => {
+            if (mouse.button === Qt.RightButton && root.info && root.info.path)
+                root.contextMenuRequested(mouse.x, mouse.y)
         }
     }
 

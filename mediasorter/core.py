@@ -7,9 +7,11 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from typing import Any, Iterable
+from urllib.parse import quote
 
 MAX_SLOTS = 8
 DEFAULT_SLOTS = 2
@@ -452,6 +454,57 @@ def restore_trashed(trashed_path: str, original_path: str) -> None:
     except OSError as exc:
         raise MoveError(f"恢复失败：{exc.strerror or exc}") from exc
     _cleanup_trash_metadata(trashed_path)
+
+
+def reveal_label() -> str:
+    if sys.platform == "darwin":
+        return "在访达中显示"
+    if os.name == "nt":
+        return "在文件资源管理器中显示"
+    return "在文件管理器中显示"
+
+
+def reveal_in_file_manager(path: str) -> None:
+    """Open the containing folder and select the given file."""
+    if not path or not os.path.exists(path):
+        raise MoveError("文件已经不存在")
+    target = os.path.abspath(path)
+    output = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", target], **output)
+            return
+        if os.name == "nt":
+            subprocess.Popen(
+                f'explorer.exe /select,"{os.path.normpath(target)}"', **output
+            )
+            return
+        if shutil.which("dbus-send"):
+            url = "file://" + quote(target)
+            try:
+                result = subprocess.run(
+                    [
+                        "dbus-send", "--session", "--type=method_call",
+                        "--dest=org.freedesktop.FileManager1",
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1.ShowItems",
+                        f"array:string:{url}", "string:",
+                    ],
+                    timeout=2, **output,
+                )
+            except subprocess.TimeoutExpired:
+                return
+            except OSError:
+                result = None
+            if result is not None and result.returncode == 0:
+                return
+        opener = shutil.which("xdg-open")
+        if opener:
+            subprocess.Popen([opener, os.path.dirname(target)], **output)
+            return
+        raise MoveError("找不到可用的文件管理器")
+    except OSError as exc:
+        raise MoveError(f"无法打开所在文件夹：{exc}") from exc
 
 
 # ------------------------------ settings ------------------------------

@@ -7,6 +7,7 @@ Item {
     clip: true
 
     property var covers: ({})
+    signal contextMenuRequested(int index, real x, real y)
 
     function syncCurrent() {
         if (backend.currentIndex >= 0 && backend.currentIndex < list.count) {
@@ -224,8 +225,18 @@ Item {
             MouseArea {
                 anchors.fill: parent
                 hoverEnabled: true
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
                 cursorShape: Qt.PointingHandCursor
-                onClicked: backend.selectIndex(index)
+                onPressed: (mouse) => {
+                    if (mouse.button === Qt.RightButton) {
+                        backend.selectIndex(index)
+                        var p = tile.mapToItem(strip, mouse.x, mouse.y)
+                        strip.contextMenuRequested(index, p.x, p.y)
+                    }
+                }
+                onClicked: (mouse) => {
+                    if (mouse.button === Qt.LeftButton) backend.selectIndex(index)
+                }
             }
         }
     }

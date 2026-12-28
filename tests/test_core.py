@@ -231,6 +231,68 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(core.load_settings(str(p)), core.default_settings())
 
 
+class IconAssetTests(unittest.TestCase):
+    def _bbox(self, name, threshold=1):
+        from PIL import Image
+        root = Path(__file__).resolve().parents[1]
+        img = Image.open(root / "assets" / name).convert("RGBA")
+        self.assertEqual(img.size, (1024, 1024))
+        alpha = img.getchannel("A")
+        mask = alpha.point(lambda v: 255 if v >= threshold else 0)
+        return mask.getbbox()
+
+    def test_macos_and_windows_icon_padding(self):
+        mac_body = self._bbox("app_icon_mac.png", 128)
+        self.assertEqual(mac_body[2] - mac_body[0], 824)
+        self.assertEqual(mac_body[0], 100)
+        mac_shadow = self._bbox("app_icon_mac.png", 1)
+        self.assertEqual(mac_shadow, (72, 84, 952, 964))
+        win_body = self._bbox("app_icon_windows.png", 1)
+        self.assertEqual(win_body[2] - win_body[0], 928)
+        self.assertEqual(win_body[0], 48)
+        self.assertEqual(self._bbox("app_icon.png", 1), win_body)
+
+
+class RevealTests(unittest.TestCase):
+    def test_reveal_label_per_platform(self):
+        import sys
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(core.reveal_label(), "在访达中显示")
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(core.os, "name", "nt"):
+            self.assertEqual(core.reveal_label(), "在文件资源管理器中显示")
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(core.os, "name", "posix"):
+            self.assertEqual(core.reveal_label(), "在文件管理器中显示")
+
+    def test_reveal_macos_uses_open_reveal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a b.jpg"
+            path.write_bytes(b"x")
+            with mock.patch.object(core.sys, "platform", "darwin"), \
+                    mock.patch.object(core.subprocess, "Popen") as popen:
+                core.reveal_in_file_manager(str(path))
+            args, kwargs = popen.call_args
+            self.assertEqual(args[0], ["open", "-R", os.path.abspath(str(path))])
+            self.assertTrue(kwargs["stdout"] is core.subprocess.DEVNULL)
+
+    def test_reveal_windows_uses_explorer_select(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a b.jpg"
+            path.write_bytes(b"x")
+            with mock.patch.object(core.sys, "platform", "win32"), \
+                    mock.patch.object(core.os, "name", "nt"), \
+                    mock.patch.object(core.subprocess, "Popen") as popen:
+                core.reveal_in_file_manager(str(path))
+            command = popen.call_args[0][0]
+            self.assertTrue(command.startswith("explorer.exe /select,"))
+            self.assertIn(os.path.abspath(str(path)), command)
+
+    def test_reveal_missing_file_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(core.MoveError):
+                core.reveal_in_file_manager(str(Path(tmp) / "missing.jpg"))
+
+
 class ProgressTests(unittest.TestCase):
     def test_progress_path_sits_next_to_config(self):
         with tempfile.TemporaryDirectory() as tmp:

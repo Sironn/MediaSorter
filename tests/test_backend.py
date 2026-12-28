@@ -462,6 +462,30 @@ class SettingsProgressTests(unittest.TestCase):
             self.assertEqual(backend.deletedCount, 0)
             self.assertTrue(a.exists())
 
+    def test_reveal_file_slot_and_label(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            backend = MediaSorterBackend(config_path=cfg)
+            self.assertTrue(backend.revealLabel)
+            self.assertGreaterEqual(backend.metaObject().indexOfMethod("revealFile(QString)"), 0)
+            path = str(base / "clip.jpg")
+            with mock.patch.object(core, "reveal_in_file_manager") as reveal:
+                backend.revealFile(path)
+            reveal.assert_called_once_with(path)
+            notices = []
+            backend.notify.connect(lambda kind, message: notices.append((kind, message)))
+            with mock.patch.object(core, "reveal_in_file_manager", side_effect=core.MoveError("文件已经不存在")):
+                backend.revealFile(path)
+            self.assertEqual(notices[-1], ("error", "文件已经不存在"))
+
+    def test_icon_asset_name_per_platform(self):
+        from app import icon_asset_name
+        self.assertEqual(icon_asset_name("darwin"), "app_icon_mac.png")
+        self.assertEqual(icon_asset_name("win32"), "app_icon_windows.png")
+        self.assertEqual(icon_asset_name("linux"), "app_icon.png")
+
     def test_settings_page_returns_to_source_without_losing_progress(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

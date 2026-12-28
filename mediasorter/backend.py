@@ -330,6 +330,7 @@ class MediaSorterBackend(QObject):
 
     trashName = Property(str, lambda self: self.trash_name, constant=True)
     undoKeyLabel = Property(str, lambda self: "⌘Z" if sys.platform == "darwin" else "Ctrl+Z", constant=True)
+    revealLabel = Property(str, lambda self: core.reveal_label(), constant=True)
 
     # window geometry -----------------------------------------------------
 
@@ -1274,6 +1275,13 @@ class MediaSorterBackend(QObject):
         if not self._playlist:
             self._set_page("finished")
         self.notify.emit("info", f"已从列表移除「{item['name']}」，文件仍在原处")
+
+    @Slot(str)
+    def revealFile(self, path: str) -> None:
+        try:
+            core.reveal_in_file_manager(path)
+        except core.MoveError as exc:
+            self.notify.emit("error", str(exc))
 
     # ---------------------------- settings ----------------------------
 
