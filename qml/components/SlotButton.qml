@@ -11,6 +11,8 @@ Item {
     readonly property bool available: !!slotData.available
     readonly property color accent: Theme.slotColor(slotData.color || "cobalt")
     property bool hovered: false
+    property bool dropReady: false
+    property bool dropHovered: false
 
     signal moveRequested(int index)
     signal bindRequested(int index)
@@ -172,6 +174,17 @@ Item {
                 tipBubble.showFor(root, root.tipLabel(), root.slotData.shortcut || root.slotData.key || "", false)
             }
         }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        radius: 6
+        color: root.dropHovered ? Qt.rgba(0.145, 0.31, 0.847, 0.12) : "transparent"
+        border.width: root.dropReady ? (root.dropHovered ? 2 : 1) : 0
+        border.color: root.dropHovered ? Theme.cobalt : Theme.cobaltWash
+        visible: root.dropReady
+        z: 10
+        Behavior on color { ColorAnimation { duration: 110 } }
     }
 
     TipBubble {

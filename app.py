@@ -40,6 +40,7 @@ def main() -> int:
     engine = QQmlApplicationEngine()
     engine.addImageProvider("mediasorter", MediaSorterImageProvider())
     backend = MediaSorterBackend()
+    app.aboutToQuit.connect(backend.flushProgress)
     engine.rootContext().setContextProperty("backend", backend)
     engine.load(QUrl.fromLocalFile(str(base_dir() / "qml" / "Main.qml")))
     if not engine.rootObjects():

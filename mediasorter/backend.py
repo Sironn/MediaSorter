@@ -7,6 +7,7 @@ import hashlib
 import os
 import sys
 import threading
+import time
 
 from PySide6.QtCore import QObject, Property, QSize, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QImage, QImageReader
@@ -112,6 +113,7 @@ class MediaSorterBackend(QObject):
     slotsChanged = Signal()
     canUndoChanged = Signal()
     sessionChanged = Signal()
+    settingsChanged = Signal()
     notify = Signal(str, str)
     videoCoverReady = Signal(str, str)
     scanFinished = Signal(object, int, list)
@@ -134,12 +136,22 @@ class MediaSorterBackend(QObject):
         self._moved = 0
         self._deleted = 0
         self._removed = 0
+        self._settings_return_page = "welcome"
+        self._startup_notice = ""
+        self._startup_notice_kind = "info"
+        self._progress_error_notified = False
         base_dir = os.path.dirname(os.path.abspath(self._config_path)) if self._config_path else core.config_dir()
         self._cover_dir = os.path.join(base_dir, "covers")
+        self._progress_file = core.progress_path(self._config_path)
         self._cover_queue = []
         self._cover_queued = set()
         self._cover_active = None
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setSingleShot(True)
+        self._progress_timer.setInterval(250)
+        self._progress_timer.timeout.connect(self._write_progress)
         self.scanFinished.connect(self._on_scan_finished)
+        self._restore_progress_on_start()
 
     # ---------------------------- properties ----------------------------
 
@@ -287,6 +299,31 @@ class MediaSorterBackend(QObject):
 
     muted = Property(bool, _get_muted, notify=sessionChanged)
 
+    def _get_remember_progress(self):
+        return bool(self._settings.get("remember_progress", False))
+
+    rememberProgress = Property(bool, _get_remember_progress, notify=settingsChanged)
+
+    def _get_drop_mode(self):
+        return str(self._settings.get("drop_mode", "append"))
+
+    dropMode = Property(str, _get_drop_mode, notify=settingsChanged)
+
+    def _get_confirm_delete(self):
+        return bool(self._settings.get("confirm_delete", True))
+
+    confirmDelete = Property(bool, _get_confirm_delete, notify=settingsChanged)
+
+    def _get_startup_notice(self):
+        return self._startup_notice
+
+    startupNotice = Property(str, _get_startup_notice, constant=True)
+
+    def _get_startup_notice_kind(self):
+        return self._startup_notice_kind
+
+    startupNoticeKind = Property(str, _get_startup_notice_kind, constant=True)
+
     @property
     def trash_name(self):
         return "废纸篓" if sys.platform == "darwin" else "回收站"
@@ -381,6 +418,140 @@ class MediaSorterBackend(QObject):
         if self._page != page:
             self._page = page
             self.pageChanged.emit()
+
+    # ---------------------------- progress & pages ----------------------------
+
+    def _progress_record(self):
+        if not self._playlist:
+            return None
+        current = ""
+        if 0 <= self._current_index < len(self._playlist):
+            current = self._playlist[self._current_index]["path"]
+        return {
+            "version": 1,
+            "saved_at": int(time.time()),
+            "pending": [item["path"] for item in self._playlist],
+            "current": current,
+            "counts": {
+                "moved": int(self._moved),
+                "deleted": int(self._deleted),
+                "removed": int(self._removed),
+            },
+        }
+
+    def _write_progress(self) -> None:
+        if self._progress_timer.isActive():
+            self._progress_timer.stop()
+        try:
+            if not self._settings.get("remember_progress", False) or not self._playlist:
+                core.clear_progress(self._progress_file)
+            else:
+                core.save_progress(self._progress_record(), self._progress_file)
+        except OSError as exc:
+            if not self._progress_error_notified:
+                self._progress_error_notified = True
+                self.notify.emit("error", f"进度保存失败：{exc}")
+
+    def _schedule_progress_save(self) -> None:
+        if not self._playlist or not self._settings.get("remember_progress", False):
+            return
+        self._progress_timer.start()
+
+    def _sync_progress_after_change(self) -> None:
+        if not self._playlist:
+            self._progress_timer.stop()
+            try:
+                core.clear_progress(self._progress_file)
+            except OSError:
+                pass
+            return
+        self._schedule_progress_save()
+
+    def _restore_progress_on_start(self) -> None:
+        if not self._settings.get("remember_progress", False):
+            try:
+                core.clear_progress(self._progress_file)
+            except OSError:
+                pass
+            return
+        record = core.load_progress(self._progress_file)
+        if not record:
+            try:
+                core.clear_progress(self._progress_file)
+            except OSError:
+                pass
+            return
+        pending = record["pending"]
+        available = []
+        seen = set()
+        for path in pending:
+            if not os.path.isfile(path) or not core.kind_of(path):
+                continue
+            real = os.path.realpath(path)
+            if real in seen:
+                continue
+            seen.add(real)
+            available.append(path)
+        missing = max(0, len(pending) - len(available))
+        if not available:
+            try:
+                core.clear_progress(self._progress_file)
+            except OSError:
+                pass
+            self._startup_notice = f"上次进度恢复 0 个文件，{missing} 个路径不存在，已清除记录"
+            self._startup_notice_kind = "error"
+            return
+
+        self._playlist = [core.make_item(path) for path in available]
+        counts = record["counts"]
+        self._moved = counts["moved"]
+        self._deleted = counts["deleted"]
+        self._removed = counts["removed"]
+        self._undo = []
+        self._current_index = 0
+        current = record.get("current", "")
+        if current:
+            current_real = os.path.realpath(current)
+            for i, path in enumerate(available):
+                if path == current or os.path.realpath(path) == current_real:
+                    self._current_index = i
+                    break
+        self._refresh_playlist()
+        self._sync_current()
+        self._set_page("workspace")
+        self.canUndoChanged.emit()
+        self.sessionChanged.emit()
+        self._write_progress()
+        if missing:
+            self._startup_notice = f"已恢复上次进度：{len(available)} 个文件，{missing} 个路径不存在"
+            self._startup_notice_kind = "info"
+        else:
+            self._startup_notice = f"已恢复上次进度：{len(available)} 个文件"
+            self._startup_notice_kind = "success"
+
+    @Slot()
+    def flushProgress(self) -> None:
+        self._write_progress()
+
+    def _base_page(self) -> str:
+        if self._page == "settings":
+            return self._settings_return_page or "welcome"
+        return self._page
+
+    @Slot()
+    def openSettings(self) -> None:
+        if self._page == "settings":
+            return
+        self._settings_return_page = self._page
+        self._set_page("settings")
+
+    @Slot()
+    def closeSettings(self) -> None:
+        if self._page != "settings":
+            return
+        target = self._settings_return_page or "welcome"
+        self._settings_return_page = ""
+        self._set_page(target)
 
     def _refresh_playlist(self) -> None:
         view = []
@@ -599,6 +770,13 @@ class MediaSorterBackend(QObject):
                 pass
             return False
 
+    def _cancel_all_covers(self) -> None:
+        self._cover_queue = []
+        self._cover_queued = set()
+        active = self._cover_active
+        if active is not None:
+            self._finish_cover(active, False)
+
     def _cancel_cover_for(self, path: str) -> None:
         """Stop an in-flight frame grab for a file that is about to be moved/deleted."""
         if not path:
@@ -611,6 +789,17 @@ class MediaSorterBackend(QObject):
             self._finish_cover(active, False)
 
     # ---------------------------- scanning ----------------------------
+
+    @Slot("QVariantList", result=bool)
+    def isSingleFolderDrop(self, urls) -> bool:
+        try:
+            entries = list(urls or [])
+        except TypeError:
+            return False
+        if len(entries) != 1:
+            return False
+        path = self._local_path(entries[0])
+        return bool(path) and os.path.isdir(path)
 
     @Slot("QVariantList")
     def handleDrop(self, urls) -> None:
@@ -660,8 +849,28 @@ class MediaSorterBackend(QObject):
             return
 
         new_items = [core.make_item(p) for p in paths]
+        base_page = self._base_page()
 
-        if self._page == "workspace" and self._playlist:
+        if base_page == "workspace" and self._playlist:
+            if self._settings.get("drop_mode", "append") == "replace":
+                self._cancel_all_covers()
+                self._playlist = new_items
+                self._current_index = 0
+                self._undo = []
+                self._moved = 0
+                self._deleted = 0
+                self._removed = 0
+                self._set_page_error("")
+                self._refresh_playlist()
+                self._sync_current()
+                self.canUndoChanged.emit()
+                self.sessionChanged.emit()
+                self._sync_progress_after_change()
+                self.notify.emit("success", f"已替换为 {len(new_items)} 个新文件")
+                if errors:
+                    self.notify.emit("info", errors[0])
+                return
+
             existing = {it["path"] for it in self._playlist}
             fresh = [it for it in new_items if it["path"] not in existing]
             if not fresh:
@@ -669,10 +878,14 @@ class MediaSorterBackend(QObject):
                 return
             self._playlist.extend(fresh)
             self._refresh_playlist()
+            self._sync_progress_after_change()
             self.notify.emit("success", f"已添加 {len(fresh)} 个文件")
+            if errors:
+                self.notify.emit("info", errors[0])
             return
 
-        # A fresh batch replaces any completed session.
+        # A fresh batch starts a new session (also from welcome/finished).
+        self._cancel_all_covers()
         self._playlist = new_items
         self._current_index = 0
         self._undo = []
@@ -685,6 +898,7 @@ class MediaSorterBackend(QObject):
         self._sync_current()
         self.canUndoChanged.emit()
         self.sessionChanged.emit()
+        self._sync_progress_after_change()
         if errors:
             self.notify.emit("info", errors[0])
 
@@ -703,6 +917,7 @@ class MediaSorterBackend(QObject):
             return
         self._current_index = index
         self._sync_current()
+        self._schedule_progress_save()
 
     @Slot()
     def next(self) -> None:
@@ -712,8 +927,9 @@ class MediaSorterBackend(QObject):
     def previous(self) -> None:
         self.selectIndex(self._current_index - 1)
 
-    @Slot()
-    def resetToWelcome(self) -> None:
+    def _reset_to_welcome(self) -> None:
+        self._progress_timer.stop()
+        self._cancel_all_covers()
         self._playlist = []
         self._playlist_view = []
         self._current_index = -1
@@ -727,6 +943,21 @@ class MediaSorterBackend(QObject):
         self._sync_current()
         self.canUndoChanged.emit()
         self.sessionChanged.emit()
+        try:
+            core.clear_progress(self._progress_file)
+        except OSError:
+            pass
+
+    @Slot()
+    def resetToWelcome(self) -> None:
+        self._reset_to_welcome()
+
+    @Slot()
+    def clearQueue(self) -> None:
+        if not self._playlist:
+            return
+        self._reset_to_welcome()
+        self.notify.emit("info", "已清空当前队列，文件未改动")
 
     # ---------------------------- slots ----------------------------
 
@@ -899,7 +1130,10 @@ class MediaSorterBackend(QObject):
             self.notify.emit("error", str(exc))
             return
 
-        self._undo.append({"src": src, "dst": dst, "index": old_index, "name": item["name"]})
+        self._undo.append({
+            "kind": "move", "src": src, "dst": dst,
+            "index": old_index, "name": item["name"],
+        })
         self._playlist.pop(old_index)
         if self._playlist:
             self._current_index = min(old_index, len(self._playlist) - 1)
@@ -911,6 +1145,7 @@ class MediaSorterBackend(QObject):
         self._sync_current()
         self.canUndoChanged.emit()
         self.sessionChanged.emit()
+        self._sync_progress_after_change()
         if not self._playlist:
             self._set_page("finished")
         folder_name = os.path.basename(os.path.normpath(target))
@@ -920,24 +1155,56 @@ class MediaSorterBackend(QObject):
     @Slot()
     def undoLastMove(self) -> None:
         if not self._undo:
-            self.notify.emit("info", "没有可以撤销的移动")
+            self.notify.emit("info", "没有可以撤销的操作")
             return
         action = self._undo[-1]
-        try:
-            core.move_back(action["dst"], action["src"])
-        except core.MoveError as exc:
-            if not os.path.exists(action["dst"]):
+        kind = action.get("kind", "move")
+        if kind == "delete":
+            trashed = action.get("trash", "")
+            try:
+                core.restore_trashed(trashed, action["src"])
+            except core.MoveError as exc:
+                if not trashed or not os.path.exists(trashed):
+                    self._undo.pop()
+                    self.canUndoChanged.emit()
+                self.notify.emit("error", str(exc))
+                return
+            self._undo.pop()
+            item = core.make_item(action["src"])
+            insert_at = max(0, min(len(self._playlist), int(action["index"])))
+            self._playlist.insert(insert_at, item)
+            self._current_index = insert_at
+            self._deleted = max(0, self._deleted - 1)
+            message = f"已从{self.trash_name}恢复「{item['name']}」"
+        elif kind == "remove":
+            if not os.path.isfile(action["src"]):
                 self._undo.pop()
                 self.canUndoChanged.emit()
-            self.notify.emit("error", str(exc))
-            return
-
-        self._undo.pop()
-        item = core.make_item(action["src"])
-        insert_at = max(0, min(len(self._playlist), int(action["index"])))
-        self._playlist.insert(insert_at, item)
-        self._current_index = insert_at
-        self._moved = max(0, self._moved - 1)
+                self.notify.emit("error", "文件已经不存在，无法恢复回列表")
+                return
+            self._undo.pop()
+            item = core.make_item(action["src"])
+            insert_at = max(0, min(len(self._playlist), int(action["index"])))
+            self._playlist.insert(insert_at, item)
+            self._current_index = insert_at
+            self._removed = max(0, self._removed - 1)
+            message = f"已把「{item['name']}」恢复回列表"
+        else:
+            try:
+                core.move_back(action["dst"], action["src"])
+            except core.MoveError as exc:
+                if not os.path.exists(action["dst"]):
+                    self._undo.pop()
+                    self.canUndoChanged.emit()
+                self.notify.emit("error", str(exc))
+                return
+            self._undo.pop()
+            item = core.make_item(action["src"])
+            insert_at = max(0, min(len(self._playlist), int(action["index"])))
+            self._playlist.insert(insert_at, item)
+            self._current_index = insert_at
+            self._moved = max(0, self._moved - 1)
+            message = f"已撤回「{item['name']}」"
 
         self._set_page_error("")
         self._refresh_playlist()
@@ -945,7 +1212,8 @@ class MediaSorterBackend(QObject):
         self._sync_current()
         self.canUndoChanged.emit()
         self.sessionChanged.emit()
-        self.notify.emit("success", f"已撤回「{item['name']}」")
+        self._sync_progress_after_change()
+        self.notify.emit("success", message)
 
     @Slot()
     def deleteCurrent(self) -> None:
@@ -955,11 +1223,16 @@ class MediaSorterBackend(QObject):
         item = self._playlist[old_index]
         self._cancel_cover_for(item["path"])
         try:
-            core.trash_file(item["path"])
+            trashed_path = core.trash_file(item["path"])
         except core.MoveError as exc:
             self.notify.emit("error", str(exc))
             return
 
+        self._undo.append({
+            "kind": "delete", "src": item["path"],
+            "trash": trashed_path or "",
+            "index": old_index, "name": item["name"],
+        })
         self._playlist.pop(old_index)
         if self._playlist:
             self._current_index = min(old_index, len(self._playlist) - 1)
@@ -968,7 +1241,9 @@ class MediaSorterBackend(QObject):
         self._deleted += 1
         self._refresh_playlist()
         self._sync_current()
+        self.canUndoChanged.emit()
         self.sessionChanged.emit()
+        self._sync_progress_after_change()
         if not self._playlist:
             self._set_page("finished")
         self.notify.emit("success", f"已移到{self.trash_name}")
@@ -981,6 +1256,10 @@ class MediaSorterBackend(QObject):
         old_index = self._current_index
         item = self._playlist[old_index]
         self._cancel_cover_for(item["path"])
+        self._undo.append({
+            "kind": "remove", "src": item["path"],
+            "index": old_index, "name": item["name"],
+        })
         self._playlist.pop(old_index)
         if self._playlist:
             self._current_index = min(old_index, len(self._playlist) - 1)
@@ -989,12 +1268,52 @@ class MediaSorterBackend(QObject):
         self._removed += 1
         self._refresh_playlist()
         self._sync_current()
+        self.canUndoChanged.emit()
         self.sessionChanged.emit()
+        self._sync_progress_after_change()
         if not self._playlist:
             self._set_page("finished")
         self.notify.emit("info", f"已从列表移除「{item['name']}」，文件仍在原处")
 
     # ---------------------------- settings ----------------------------
+
+    @Slot(bool)
+    def setRememberProgress(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if bool(self._settings.get("remember_progress", False)) == enabled:
+            return
+        self._settings["remember_progress"] = enabled
+        self._persist()
+        self.settingsChanged.emit()
+        if enabled:
+            if self._playlist:
+                self._write_progress()
+        else:
+            self._progress_timer.stop()
+            try:
+                core.clear_progress(self._progress_file)
+            except OSError as exc:
+                self.notify.emit("error", f"清除进度记录失败：{exc}")
+
+    @Slot(str)
+    def setDropMode(self, mode: str) -> None:
+        mode = str(mode or "")
+        if mode not in ("append", "replace"):
+            return
+        if self._settings.get("drop_mode") == mode:
+            return
+        self._settings["drop_mode"] = mode
+        self._persist()
+        self.settingsChanged.emit()
+
+    @Slot(bool)
+    def setConfirmDelete(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if bool(self._settings.get("confirm_delete", True)) == enabled:
+            return
+        self._settings["confirm_delete"] = enabled
+        self._persist()
+        self.settingsChanged.emit()
 
     @Slot(float, bool)
     def savePlayback(self, volume: float, muted: bool) -> None:

@@ -21,6 +21,12 @@ Item {
         onAccepted: backend.handleDrop(selectedFiles)
     }
 
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: root.visible && backend.canUndo
+        onActivated: backend.undoLastMove()
+    }
+
     Rectangle {
         anchors.fill: parent
         color: Theme.paper
@@ -40,6 +46,24 @@ Item {
             font.weight: Font.DemiBold
             anchors.verticalCenter: parent.verticalCenter
         }
+    }
+
+    AppButton {
+        objectName: "finishedSettingsButton"
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.topMargin: 25
+        anchors.rightMargin: 40
+        text: ""
+        iconName: "settings"
+        variant: "ghost"
+        iconSize: 16
+        horizPad: 10
+        implicitHeight: 34
+        radius: 6
+        tip: "设置"
+        tipBelow: true
+        onClicked: backend.openSettings()
     }
 
     RowLayout {
@@ -89,6 +113,20 @@ Item {
                     iconSize: 17
                     tip: "选择文件继续整理（文件夹可直接拖入）"
                     onClicked: fileDialog.open()
+                }
+                AppButton {
+                    objectName: "finishedUndoButton"
+                    visible: backend.canUndo
+                    text: "撤销"
+                    iconName: "undo"
+                    variant: "ghost"
+                    implicitHeight: 46
+                    horizPad: 14
+                    fontPx: 14
+                    iconSize: 16
+                    tip: "撤销上一步操作"
+                    tipKey: backend.undoKeyLabel
+                    onClicked: backend.undoLastMove()
                 }
                 AppButton {
                     text: "回到开始页"

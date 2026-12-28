@@ -6,6 +6,7 @@ Item {
     property string kind: "info"
     property string message: ""
     property bool shown: false
+    property int duration: 2600
 
     width: Math.min(540, row.implicitWidth + 30)
     height: 40
@@ -54,7 +55,7 @@ Item {
 
     Timer {
         id: hideTimer
-        interval: 2600
+        interval: root.duration
         onTriggered: root.shown = false
     }
 }

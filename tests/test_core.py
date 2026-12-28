@@ -135,6 +135,52 @@ class MoveTests(unittest.TestCase):
         with self.assertRaises(core.MoveError):
             core.trash_file(str(self.src))
 
+    def test_trash_records_path_and_restores(self):
+        trash_dir = Path(self.tmp.name) / "fake-trash"
+        trash_dir.mkdir()
+
+        def fake_send(path):
+            os.rename(path, trash_dir / os.path.basename(path))
+
+        with mock.patch.object(core, "_trash_dirs_for", return_value=[str(trash_dir)]), \
+                mock.patch("send2trash.send2trash", side_effect=fake_send) as send:
+            trashed = core.trash_file(str(self.src))
+        send.assert_called_once()
+        self.assertEqual(trashed, str(trash_dir / "IMG_1.jpg"))
+        self.assertFalse(self.src.exists())
+
+        core.restore_trashed(trashed, str(self.src))
+        self.assertTrue(self.src.exists())
+        self.assertFalse((trash_dir / "IMG_1.jpg").exists())
+        self.assertEqual(self.src.read_bytes(), b"photo-data")
+
+    def test_restore_rejects_occupied_original_or_missing_trash(self):
+        trash_dir = Path(self.tmp.name) / "fake-trash"
+        trash_dir.mkdir()
+        trashed = trash_dir / "IMG_1.jpg"
+        trashed.write_bytes(b"photo-data")
+        with self.assertRaises(core.MoveError) as ctx:
+            core.restore_trashed(str(trashed), str(self.src))
+        self.assertIn("同名文件", str(ctx.exception))
+        with self.assertRaises(core.MoveError) as ctx:
+            core.restore_trashed(str(trash_dir / "missing.jpg"), str(self.src / "new.jpg"))
+        self.assertIn("找不到", str(ctx.exception))
+
+    def test_restore_removes_freedesktop_trashinfo(self):
+        root = Path(self.tmp.name) / "xdg-trash"
+        files = root / "files"
+        info = root / "info"
+        files.mkdir(parents=True)
+        info.mkdir()
+        trashed = files / "IMG_1.jpg"
+        trashed.write_bytes(b"photo-data")
+        marker = info / "IMG_1.jpg.trashinfo"
+        marker.write_text("[Trash Info]\n")
+        self.src.unlink()
+        core.restore_trashed(str(trashed), str(self.src))
+        self.assertTrue(self.src.exists())
+        self.assertFalse(marker.exists())
+
 
 class SettingsTests(unittest.TestCase):
     def test_round_trip_and_sanitize(self):
@@ -154,11 +200,72 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(loaded["window"]["w"], 900)
             self.assertEqual(loaded["window"]["h"], 620)
 
+    def test_new_setting_defaults_and_sanitize(self):
+        defaults = core.default_settings()
+        self.assertFalse(defaults["remember_progress"])
+        self.assertEqual(defaults["drop_mode"], "append")
+        self.assertTrue(defaults["confirm_delete"])
+
+        cleaned = core.sanitize_settings({
+            "remember_progress": "yes",
+            "drop_mode": "merge",
+            "confirm_delete": "no",
+        })
+        self.assertFalse(cleaned["remember_progress"])
+        self.assertEqual(cleaned["drop_mode"], "append")
+        self.assertTrue(cleaned["confirm_delete"])
+
+        cleaned = core.sanitize_settings({
+            "remember_progress": True,
+            "drop_mode": "replace",
+            "confirm_delete": False,
+        })
+        self.assertTrue(cleaned["remember_progress"])
+        self.assertEqual(cleaned["drop_mode"], "replace")
+        self.assertFalse(cleaned["confirm_delete"])
+
     def test_corrupt_file_falls_back(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "config.json"
             p.write_text("{not json")
             self.assertEqual(core.load_settings(str(p)), core.default_settings())
+
+
+class ProgressTests(unittest.TestCase):
+    def test_progress_path_sits_next_to_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = str(Path(tmp) / "config.json")
+            self.assertEqual(core.progress_path(cfg), str(Path(tmp) / "progress.json"))
+
+    def test_round_trip_and_sanitize(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = str(Path(tmp) / "progress.json")
+            record = {
+                "version": 1,
+                "saved_at": 123.9,
+                "pending": ["/a.jpg", "/a.jpg", "  ", "/b.mp4"],
+                "current": "/b.mp4",
+                "counts": {"moved": 2.8, "deleted": -3, "removed": True},
+            }
+            core.save_progress(record, p)
+            loaded = core.load_progress(p)
+            self.assertEqual(loaded["pending"], ["/a.jpg", "/b.mp4"])
+            self.assertEqual(loaded["current"], "/b.mp4")
+            self.assertEqual(loaded["saved_at"], 123)
+            self.assertEqual(loaded["counts"], {"moved": 2, "deleted": 0, "removed": 0})
+
+    def test_empty_or_invalid_progress_clears_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "progress.json"
+            core.save_progress({"pending": ["/a.jpg"]}, str(p))
+            self.assertTrue(p.exists())
+            core.save_progress({"pending": []}, str(p))
+            self.assertFalse(p.exists())
+            p.write_text("{broken")
+            self.assertIsNone(core.load_progress(str(p)))
+            core.clear_progress(str(p))
+            self.assertFalse(p.exists())
+            core.clear_progress(str(p))
 
 
 if __name__ == "__main__":

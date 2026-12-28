@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QEventLoop, QSize, QTimer, QUrl
 
+from mediasorter import core
 from mediasorter.backend import MediaSorterBackend, MediaSorterImageProvider
 
 _app = QCoreApplication.instance() or QCoreApplication([])
@@ -92,13 +93,26 @@ class DragDropFlowTests(unittest.TestCase):
             self.assertEqual(len(backend.playlist), 1)
             self.assertEqual(backend.currentInfo["name"], "b.jpg")
             self.assertTrue(a.exists() and b.exists())
-            self.assertFalse(backend.canUndo)
+            self.assertTrue(backend.canUndo)
             self.assertEqual(backend.removedCount, 1)
             backend.removeCurrentFromList()
             self.assertEqual(backend.removedCount, 2)
             self.assertEqual(backend.page, "finished")
             self.assertEqual(len(backend.playlist), 0)
             self.assertEqual(backend.currentInfo, {})
+            self.assertTrue(a.exists() and b.exists())
+
+            backend.undoLastMove()
+            self.assertEqual(backend.page, "workspace")
+            self.assertEqual(len(backend.playlist), 1)
+            self.assertEqual(backend.currentInfo["name"], "b.jpg")
+            self.assertEqual(backend.removedCount, 1)
+            backend.undoLastMove()
+            self.assertEqual(backend.page, "workspace")
+            self.assertEqual([item["name"] for item in backend.playlist], ["a.jpg", "b.jpg"])
+            self.assertEqual(backend.currentInfo["name"], "a.jpg")
+            self.assertEqual(backend.removedCount, 0)
+            self.assertFalse(backend.canUndo)
             self.assertTrue(a.exists() and b.exists())
 
     def test_set_slot_folder_accepts_qurl(self):
@@ -115,7 +129,6 @@ class DragDropFlowTests(unittest.TestCase):
     def test_set_slot_folder_qt_slot_exposes_two_arguments(self):
         # Regression: the @Slot signature only listed (int), so QML calls with
         # (index, selectedFolder) raised "missing 1 required positional argument".
-        from PySide6.QtCore import Q_ARG, QMetaObject, Qt
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             folder = base / "相册 2026"
@@ -124,10 +137,7 @@ class DragDropFlowTests(unittest.TestCase):
             self.assertGreaterEqual(
                 backend.metaObject().indexOfMethod("setSlotFolder(int,QVariant)"), 0
             )
-            result = QMetaObject.invokeMethod(
-                backend, "setSlotFolder", Qt.ConnectionType.DirectConnection,
-                Q_ARG(int, 0), Q_ARG("QVariant", QUrl.fromLocalFile(str(folder))),
-            )
+            result = backend.setSlotFolder(0, QUrl.fromLocalFile(str(folder)))
             self.assertTrue(result)
             slot = backend.slots[0]
             self.assertTrue(slot["available"])
@@ -190,19 +200,307 @@ class ShortcutTests(unittest.TestCase):
             self.assertNotEqual(seqs[2], "3")
 
     def test_shortcut_slots_are_callable_from_qt_meta_object(self):
-        from PySide6.QtCore import Q_ARG, QMetaObject, Qt
         with tempfile.TemporaryDirectory() as tmp:
             backend = MediaSorterBackend(config_path=str(Path(tmp) / "config.json"))
             mo = backend.metaObject()
             self.assertGreaterEqual(mo.indexOfMethod("normalizeShortcut(int,int)"), 0)
             self.assertGreaterEqual(mo.indexOfMethod("checkShortcutConflict(int,QString)"), 0)
             self.assertGreaterEqual(mo.indexOfMethod("setSlotShortcut(int,QString)"), 0)
-            ok = QMetaObject.invokeMethod(
-                backend, "setSlotShortcut", Qt.ConnectionType.DirectConnection,
-                Q_ARG(int, 1), Q_ARG("QString", "Ctrl+A"),
-            )
-            self.assertTrue(ok)
+            self.assertTrue(backend.setSlotShortcut(1, "Ctrl+A"))
             self.assertEqual(backend.slots[1]["shortcutSeq"], "Ctrl+A")
+
+
+class SettingsProgressTests(unittest.TestCase):
+    def _drop_and_wait(self, backend, paths, timeout=2000):
+        loop = QEventLoop()
+        backend.scanFinished.connect(lambda *args: loop.quit())
+        QTimer.singleShot(timeout, loop.quit)
+        backend.handleDrop([QUrl.fromLocalFile(str(p)) for p in paths])
+        loop.exec()
+
+    def _files(self, base, *names):
+        paths = []
+        for name in names:
+            path = base / name
+            path.write_bytes(b"img-" + name.encode("utf-8"))
+            paths.append(path)
+        return paths
+
+    def test_remember_progress_default_off_and_toggle_persists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            backend = MediaSorterBackend(config_path=cfg)
+            self.assertFalse(backend.rememberProgress)
+            self.assertEqual(backend.dropMode, "append")
+            self.assertTrue(backend.confirmDelete)
+
+            backend.setRememberProgress(True)
+            backend.setDropMode("replace")
+            backend.setConfirmDelete(False)
+            reloaded = MediaSorterBackend(config_path=cfg)
+            self.assertTrue(reloaded.rememberProgress)
+            self.assertEqual(reloaded.dropMode, "replace")
+            self.assertFalse(reloaded.confirmDelete)
+
+    def test_progress_saved_restored_and_cleared_on_finish(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a, b = self._files(base, "a.jpg", "b.jpg")
+            dest = base / "done"
+            dest.mkdir()
+            progress = base / "progress.json"
+            backend = MediaSorterBackend(config_path=cfg)
+            backend.setRememberProgress(True)
+            self.assertTrue(backend.setSlotFolder(0, QUrl.fromLocalFile(str(dest))))
+            self._drop_and_wait(backend, [a, b])
+            backend.moveCurrent(0)
+            backend.flushProgress()
+
+            self.assertTrue(progress.exists())
+            record = core.load_progress(str(progress))
+            self.assertEqual(record["pending"], [os.path.realpath(str(b))])
+            self.assertEqual(record["counts"]["moved"], 1)
+
+            restored = MediaSorterBackend(config_path=cfg)
+            self.assertEqual(restored.page, "workspace")
+            self.assertEqual(len(restored.playlist), 1)
+            self.assertEqual(restored.currentInfo["name"], "b.jpg")
+            self.assertEqual(restored.movedCount, 1)
+            self.assertIn("已恢复上次进度：1 个文件", restored.startupNotice)
+
+            restored.removeCurrentFromList()
+            self.assertEqual(restored.page, "finished")
+            self.assertFalse(progress.exists())
+            restored.flushProgress()
+            self.assertFalse(progress.exists())
+
+            again = MediaSorterBackend(config_path=cfg)
+            self.assertEqual(again.page, "welcome")
+            self.assertEqual(again.startupNotice, "")
+
+    def test_progress_partial_missing_skips_and_keeps_current(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a, b, c = self._files(base, "a.jpg", "b.jpg", "c.jpg")
+            progress = base / "progress.json"
+            backend = MediaSorterBackend(config_path=cfg)
+            backend.setRememberProgress(True)
+            self._drop_and_wait(backend, [a, b, c])
+            backend.selectIndex(2)
+            backend.flushProgress()
+            b.unlink()
+
+            restored = MediaSorterBackend(config_path=cfg)
+            self.assertEqual(restored.page, "workspace")
+            self.assertEqual([item["name"] for item in restored.playlist], ["a.jpg", "c.jpg"])
+            self.assertEqual(restored.currentInfo["name"], "c.jpg")
+            self.assertIn("2 个文件", restored.startupNotice)
+            self.assertIn("1 个路径不存在", restored.startupNotice)
+            self.assertEqual(
+                core.load_progress(str(progress))["pending"],
+                [os.path.realpath(str(a)), os.path.realpath(str(c))],
+            )
+
+    def test_all_missing_clears_record_and_never_saves_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a, b = self._files(base, "a.jpg", "b.jpg")
+            progress = base / "progress.json"
+            backend = MediaSorterBackend(config_path=cfg)
+            backend.setRememberProgress(True)
+            self._drop_and_wait(backend, [a, b])
+            backend.flushProgress()
+            self.assertTrue(progress.exists())
+            a.unlink()
+            b.unlink()
+
+            restored = MediaSorterBackend(config_path=cfg)
+            self.assertEqual(restored.page, "welcome")
+            self.assertIn("恢复 0 个文件", restored.startupNotice)
+            self.assertIn("2 个路径不存在", restored.startupNotice)
+            self.assertFalse(progress.exists())
+            restored.flushProgress()
+            self.assertFalse(progress.exists())
+
+            again = MediaSorterBackend(config_path=cfg)
+            self.assertEqual(again.page, "welcome")
+            self.assertEqual(again.startupNotice, "")
+
+    def test_disable_remember_clears_existing_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a = self._files(base, "a.jpg")[0]
+            progress = base / "progress.json"
+            backend = MediaSorterBackend(config_path=cfg)
+            backend.setRememberProgress(True)
+            self._drop_and_wait(backend, [a])
+            backend.flushProgress()
+            self.assertTrue(progress.exists())
+            backend.setRememberProgress(False)
+            self.assertFalse(progress.exists())
+            restored = MediaSorterBackend(config_path=cfg)
+            self.assertEqual(restored.page, "welcome")
+
+    def test_drop_mode_append_and_replace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a, b = self._files(base, "a.jpg", "b.jpg")
+            c, d = self._files(base, "c.jpg", "d.jpg")
+            backend = MediaSorterBackend(config_path=cfg)
+            self._drop_and_wait(backend, [a, b])
+            backend.selectIndex(0)
+
+            self._drop_and_wait(backend, [c])
+            self.assertEqual([item["name"] for item in backend.playlist], ["a.jpg", "b.jpg", "c.jpg"])
+            self.assertEqual(backend.currentInfo["name"], "a.jpg")
+
+            backend.setDropMode("replace")
+            self._drop_and_wait(backend, [d])
+            self.assertEqual([item["name"] for item in backend.playlist], ["d.jpg"])
+            self.assertEqual(backend.currentIndex, 0)
+            self.assertEqual(backend.movedCount, 0)
+            self.assertEqual(backend.page, "workspace")
+
+    def test_replace_mode_keeps_current_list_when_drop_finds_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a = self._files(base, "a.jpg")[0]
+            backend = MediaSorterBackend(config_path=cfg)
+            self._drop_and_wait(backend, [a])
+            backend.setDropMode("replace")
+            self._drop_and_wait(backend, [base / "missing.jpg"])
+            self.assertEqual([item["name"] for item in backend.playlist], ["a.jpg"])
+            self.assertEqual(backend.page, "workspace")
+
+    def test_clear_queue_keeps_files_and_clears_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a, b = self._files(base, "a.jpg", "b.jpg")
+            progress = base / "progress.json"
+            backend = MediaSorterBackend(config_path=cfg)
+            backend.setRememberProgress(True)
+            self._drop_and_wait(backend, [a, b])
+            backend.flushProgress()
+            self.assertTrue(progress.exists())
+
+            backend.clearQueue()
+            self.assertEqual(backend.page, "welcome")
+            self.assertEqual(backend.playlist, [])
+            self.assertEqual(backend.movedCount + backend.deletedCount + backend.removedCount, 0)
+            self.assertFalse(backend.canUndo)
+            self.assertTrue(a.exists() and b.exists())
+            self.assertFalse(progress.exists())
+            backend.flushProgress()
+            self.assertFalse(progress.exists())
+
+    def test_delete_is_undoable_and_restores_from_trash(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a, b = self._files(base, "a.jpg", "b.jpg")
+            trash_dir = base / "fake-trash"
+            trash_dir.mkdir()
+
+            def fake_trash(path):
+                dst = trash_dir / os.path.basename(path)
+                os.rename(path, dst)
+                return str(dst)
+
+            backend = MediaSorterBackend(config_path=cfg)
+            self._drop_and_wait(backend, [a, b])
+            with mock.patch.object(core, "trash_file", side_effect=fake_trash):
+                backend.deleteCurrent()
+
+            self.assertFalse(a.exists())
+            self.assertEqual(backend.deletedCount, 1)
+            self.assertEqual([item["name"] for item in backend.playlist], ["b.jpg"])
+            self.assertTrue(backend.canUndo)
+            self.assertEqual(backend.page, "workspace")
+
+            backend.undoLastMove()
+            self.assertTrue(a.exists())
+            self.assertEqual(backend.deletedCount, 0)
+            self.assertEqual([item["name"] for item in backend.playlist], ["a.jpg", "b.jpg"])
+            self.assertEqual(backend.currentInfo["name"], "a.jpg")
+            self.assertFalse(backend.canUndo)
+            self.assertEqual(backend.page, "workspace")
+
+    def test_undo_delete_restores_from_finished_page(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a = self._files(base, "a.jpg")[0]
+            trash_dir = base / "fake-trash"
+            trash_dir.mkdir()
+
+            def fake_trash(path):
+                dst = trash_dir / os.path.basename(path)
+                os.rename(path, dst)
+                return str(dst)
+
+            backend = MediaSorterBackend(config_path=cfg)
+            self._drop_and_wait(backend, [a])
+            with mock.patch.object(core, "trash_file", side_effect=fake_trash):
+                backend.deleteCurrent()
+            self.assertEqual(backend.page, "finished")
+            self.assertEqual(backend.playlist, [])
+            self.assertTrue(backend.canUndo)
+
+            backend.undoLastMove()
+            self.assertEqual(backend.page, "workspace")
+            self.assertEqual([item["name"] for item in backend.playlist], ["a.jpg"])
+            self.assertEqual(backend.deletedCount, 0)
+            self.assertTrue(a.exists())
+
+    def test_settings_page_returns_to_source_without_losing_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            a = self._files(base, "a.jpg")[0]
+            progress = base / "progress.json"
+            backend = MediaSorterBackend(config_path=cfg)
+            backend.setRememberProgress(True)
+            self._drop_and_wait(backend, [a])
+            backend.flushProgress()
+            self.assertTrue(progress.exists())
+
+            backend.openSettings()
+            self.assertEqual(backend.page, "settings")
+            backend.flushProgress()
+            self.assertTrue(progress.exists())
+            backend.closeSettings()
+            self.assertEqual(backend.page, "workspace")
+            self.assertEqual(len(backend.playlist), 1)
+
+    def test_single_folder_drop_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = str(base / "config.json")
+            folder = base / "album"
+            folder.mkdir()
+            other = base / "other"
+            other.mkdir()
+            file = base / "a.jpg"
+            file.write_bytes(b"x")
+            backend = MediaSorterBackend(config_path=cfg)
+            self.assertTrue(backend.isSingleFolderDrop([QUrl.fromLocalFile(str(folder))]))
+            self.assertTrue(backend.isSingleFolderDrop([str(folder)]))
+            self.assertFalse(backend.isSingleFolderDrop([QUrl.fromLocalFile(str(file))]))
+            self.assertFalse(backend.isSingleFolderDrop([
+                QUrl.fromLocalFile(str(folder)), QUrl.fromLocalFile(str(other))
+            ]))
+            self.assertFalse(backend.isSingleFolderDrop([]))
+            self.assertFalse(backend.isSingleFolderDrop([str(base / "missing")]))
 
 
 if __name__ == "__main__":

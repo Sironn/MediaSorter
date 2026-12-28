@@ -11,6 +11,10 @@ Item {
     objectName: "workspaceRoot"
     anchors.fill: parent
 
+    onVisibleChanged: {
+        if (!visible && dragActive) updateDrag(false, 0, 0, false)
+    }
+
     readonly property real deckHeight: Math.max(248, Math.min(276, height * 0.305))
     readonly property var current: backend.currentInfo
     readonly property int total: backend.playlist.length
@@ -18,6 +22,26 @@ Item {
     readonly property int progressTotal: handledCount + total
     readonly property real progressRatio: progressTotal > 0 ? handledCount / progressTotal : 0
     property bool showPercent: false
+
+    // Workspace-only drag routing: stage = list operation, slot buttons = folder binding.
+    property bool dragActive: false
+    property bool dragSingleFolder: false
+    property string dragZone: ""
+    property int dragSlot: -1
+    readonly property rect stageDropRect: {
+        root.width; root.height; deck.height; topbar.height; root.deckHeight
+        var p = stageSurface.mapToItem(root, 0, 0)
+        return Qt.rect(p.x, p.y, stageSurface.width, stageSurface.height)
+    }
+    readonly property rect slotDropRect: {
+        root.width; root.height; deck.height; root.deckHeight
+        if (root.dragSlot < 0) return Qt.rect(0, 0, 0, 0)
+        var item = slotsList.itemAtIndex(root.dragSlot)
+        if (!item) return Qt.rect(0, 0, 0, 0)
+        var p = item.mapToItem(root, 0, 0)
+        return Qt.rect(p.x, p.y, item.width, item.height)
+    }
+
     readonly property string indexText: {
         var n = backend.currentIndex + 1
         return (n < 10 ? "0" + n : "" + n)
@@ -45,6 +69,11 @@ Item {
 
     function requestDelete() {
         if (!root.current || !root.current.path) return
+        if (!backend.confirmDelete) {
+            stage.releaseMedia()
+            backend.deleteCurrent()
+            return
+        }
         confirmDialog.openConfirm(root.current.name)
     }
 
@@ -52,6 +81,66 @@ Item {
         if (!root.current || !root.current.path) return
         stage.releaseMedia()
         backend.removeCurrentFromList()
+    }
+
+    function requestClearQueue() {
+        if (!backend.playlist.length) return
+        clearDialog.openConfirm("")
+    }
+
+    function openSettings() {
+        if (stage.playing) stage.togglePlayback()
+        backend.openSettings()
+    }
+
+    function hitTestDrop(px, py, singleFolder) {
+        var sr = root.stageDropRect
+        if (px >= sr.x && py >= sr.y && px <= sr.x + sr.width && py <= sr.y + sr.height)
+            return { "zone": "stage", "slot": -1 }
+        if (singleFolder) {
+            for (var i = 0; i < backend.slots.length; ++i) {
+                var item = slotsList.itemAtIndex(i)
+                if (!item) continue
+                var lp = item.mapFromItem(root, px, py)
+                if (lp.x >= 0 && lp.y >= 0 && lp.x <= item.width && lp.y <= item.height)
+                    return { "zone": "slot", "slot": i }
+            }
+        }
+        return { "zone": "", "slot": -1 }
+    }
+
+    function updateDrag(active, px, py, singleFolder) {
+        root.dragActive = active
+        root.dragSingleFolder = active && singleFolder
+        if (!active) {
+            root.dragZone = ""
+            root.dragSlot = -1
+        } else {
+            var hit = root.hitTestDrop(px, py, root.dragSingleFolder)
+            root.dragZone = hit.zone
+            root.dragSlot = hit.slot
+        }
+        if (active && maskCanvas) maskCanvas.requestPaint()
+    }
+
+    function paintDropMask() {
+        if (!maskCanvas || maskCanvas.width <= 0 || maskCanvas.height <= 0) return
+        var ctx = maskCanvas.getContext("2d")
+        ctx.clearRect(0, 0, maskCanvas.width, maskCanvas.height)
+        ctx.fillStyle = Qt.rgba(0.906, 0.918, 0.898, 0.86)
+        ctx.fillRect(0, 0, maskCanvas.width, maskCanvas.height)
+        ctx.globalCompositeOperation = "destination-out"
+        var sr = root.stageDropRect
+        ctx.fillRect(sr.x, sr.y, sr.width, sr.height)
+        if (root.dragSingleFolder) {
+            for (var i = 0; i < backend.slots.length; ++i) {
+                var item = slotsList.itemAtIndex(i)
+                if (!item) continue
+                var p = item.mapToItem(root, 0, 0)
+                ctx.fillRect(p.x, p.y, item.width, item.height)
+            }
+        }
+        ctx.globalCompositeOperation = "source-over"
     }
 
     function bindSlot(slotIndex) {
@@ -72,13 +161,17 @@ Item {
         shortcutDialog.openFor(slotIndex, backend.slots[slotIndex])
     }
 
-    Shortcut { sequences: [StandardKey.Undo]; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: root.requestUndo() }
-    Shortcut { sequence: "Space"; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: stage.togglePlayback() }
-    Shortcut { sequence: "Left"; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: backend.previous() }
-    Shortcut { sequence: "Right"; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: backend.next() }
-    Shortcut { sequence: "Delete"; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: root.requestDelete() }
-    Shortcut { sequence: "Backspace"; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active; onActivated: root.requestDelete() }
-    Shortcut { sequences: ["M"]; enabled: root.visible && !confirmDialog.opened && !shortcutDialog.active && stage.canPlay; onActivated: stage.toggleMute() }
+    readonly property bool shortcutBlocked: confirmDialog.opened || clearDialog.opened
+                                            || slotDialog.opened || shortcutDialog.active
+
+    Shortcut { sequences: [StandardKey.Undo]; enabled: root.visible && !root.shortcutBlocked; onActivated: root.requestUndo() }
+    Shortcut { sequence: "Space"; enabled: root.visible && !root.shortcutBlocked; onActivated: stage.togglePlayback() }
+    Shortcut { sequence: "Left"; enabled: root.visible && !root.shortcutBlocked; onActivated: backend.previous() }
+    Shortcut { sequence: "Right"; enabled: root.visible && !root.shortcutBlocked; onActivated: backend.next() }
+    Shortcut { sequence: "Delete"; enabled: root.visible && !root.shortcutBlocked; onActivated: root.requestDelete() }
+    Shortcut { sequence: "Backspace"; enabled: root.visible && !root.shortcutBlocked; onActivated: root.requestDelete() }
+    Shortcut { sequence: "X"; enabled: root.visible && !root.shortcutBlocked; onActivated: root.requestRemove() }
+    Shortcut { sequences: ["M"]; enabled: root.visible && !root.shortcutBlocked && stage.canPlay; onActivated: stage.toggleMute() }
 
     Repeater {
         model: backend.slots
@@ -86,8 +179,7 @@ Item {
             width: 0; height: 0
             Shortcut {
                 sequence: modelData.shortcutSeq || ""
-                enabled: root.visible && modelData.shortcutSeq !== ""
-                         && !confirmDialog.opened && !slotDialog.opened && !shortcutDialog.active
+                enabled: root.visible && modelData.shortcutSeq !== "" && !root.shortcutBlocked
                 onActivated: root.activateSlot(modelData.index)
             }
         }
@@ -217,7 +309,7 @@ Item {
                 fontPx: 12
                 enabled: backend.canUndo
                 Layout.alignment: Qt.AlignVCenter
-                tip: "撤销上一次移动"
+                tip: "撤销上一步操作"
                 tipKey: backend.undoKeyLabel
                 tipBelow: true
                 onClicked: root.requestUndo()
@@ -235,6 +327,35 @@ Item {
                 tip: "添加文件（文件夹可直接拖入）"
                 tipBelow: true
                 onClicked: addFileDialog.open()
+            }
+                AppButton {
+                objectName: "clearQueueButton"
+                text: "清空队列"
+                iconName: "close"
+                variant: "ghost"
+                iconSize: 13
+                horizPad: 10
+                implicitHeight: 34
+                fontPx: 12
+                enabled: backend.playlist.length > 0 && !backend.scanning
+                Layout.alignment: Qt.AlignVCenter
+                tip: "清空当前队列（不删除文件）"
+                tipBelow: true
+                onClicked: root.requestClearQueue()
+            }
+                AppButton {
+                objectName: "settingsButton"
+                text: ""
+                iconName: "settings"
+                variant: "ghost"
+                iconSize: 16
+                horizPad: 10
+                implicitHeight: 34
+                radius: 6
+                Layout.alignment: Qt.AlignVCenter
+                tip: "设置"
+                tipBelow: true
+                onClicked: root.openSettings()
             }
         }
     }
@@ -531,7 +652,7 @@ Item {
                     fontPx: 12
                     enabled: !!root.current.path
                     Layout.alignment: Qt.AlignVCenter
-                    tip: "移到" + backend.trashName + "（需确认）"
+                    tip: backend.confirmDelete ? "移到" + backend.trashName + "（需确认）" : "移到" + backend.trashName
                     tipKey: "Delete"
                     onClicked: root.requestDelete()
                 }
@@ -566,6 +687,8 @@ Item {
                             height: 48
                             slotData: modelData
                             slotIndex: modelData.index
+                            dropReady: root.dragActive && root.dragSingleFolder
+                            dropHovered: root.dragActive && root.dragSingleFolder && root.dragSlot === modelData.index
                             onMoveRequested: (index) => root.requestMove(index)
                             onBindRequested: (index) => root.bindSlot(index)
                             onShortcutRequested: (index) => root.openShortcutDialog(index)
@@ -619,6 +742,107 @@ Item {
         }
     }
 
+    // Drag feedback: mask everything except the stage and (for a single folder)
+    // existing destination buttons.
+    Item {
+        id: dragOverlay
+        objectName: "workspaceDragOverlay"
+        anchors.fill: parent
+        visible: root.dragActive
+        z: 500
+
+        Canvas {
+            id: maskCanvas
+            anchors.fill: parent
+            onPaint: root.paintDropMask()
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
+        }
+
+        Rectangle {
+            id: stageDropRing
+            visible: root.dragActive
+            x: root.stageDropRect.x
+            y: root.stageDropRect.y
+            width: root.stageDropRect.width
+            height: root.stageDropRect.height
+            radius: 5
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.cobalt
+            z: 2
+
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 22
+                width: stageHintRow.implicitWidth + 28
+                height: 38
+                radius: 6
+                color: "#151D20"
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.14)
+
+                Row {
+                    id: stageHintRow
+                    anchors.centerIn: parent
+                    spacing: 8
+                    Icon {
+                        name: "arrowDown"
+                        size: 15
+                        color: "#B9C9FF"
+                        weight: 1.8
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        text: backend.dropMode === "replace"
+                              ? "松手，替换当前待整理列表"
+                              : "松手，加入待整理列表"
+                        color: Theme.cream
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            id: slotDropHint
+            visible: root.dragSlot >= 0
+            x: Math.max(14, Math.min(root.width - width - 14,
+                   root.slotDropRect.x + (root.slotDropRect.width - width) / 2))
+            y: root.slotDropRect.y - height - 8
+            width: slotHintRow.implicitWidth + 26
+            height: 36
+            radius: 6
+            color: "#151D20"
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.14)
+            z: 3
+
+            Row {
+                id: slotHintRow
+                anchors.centerIn: parent
+                spacing: 8
+                Icon {
+                    name: "folder"
+                    size: 15
+                    color: "#B9C9FF"
+                    weight: 1.8
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    text: "松手，绑定到按钮 " + (root.dragSlot + 1)
+                    color: Theme.cream
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+        }
+    }
+
     FolderDialog {
         id: slotDialog
         property int slotIndex: -1
@@ -651,9 +875,24 @@ Item {
         titleText: "删除这个文件？"
         bodyText: "文件会移到" + backend.trashName + "，之后仍可从那里恢复。"
         confirmText: "移到" + backend.trashName
+        showDontAskAgain: true
         onConfirmed: {
+            if (confirmDialog.dontAskAgain) backend.setConfirmDelete(false)
             stage.releaseMedia()
             backend.deleteCurrent()
+        }
+    }
+
+    ConfirmDialog {
+        id: clearDialog
+        objectName: "clearQueueDialog"
+        titleText: "清空当前队列？"
+        bodyText: "会清空待处理列表并清除本次进度记录，不会删除任何文件。"
+        confirmText: "清空队列"
+        iconName: "warning"
+        onConfirmed: {
+            stage.releaseMedia()
+            backend.clearQueue()
         }
     }
 }
