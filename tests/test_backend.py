@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from PySide6.QtCore import QCoreApplication, QEventLoop, QSize, QTimer, QUrl
 
 from mediasorter import core
-from mediasorter.backend import MediaSorterBackend, MediaSorterImageProvider
+from mediasorter.backend import MediaSorterBackend, MediaSorterImageProvider, resolve_window_geometry
 
 _app = QCoreApplication.instance() or QCoreApplication([])
 
@@ -525,6 +525,49 @@ class SettingsProgressTests(unittest.TestCase):
             ]))
             self.assertFalse(backend.isSingleFolderDrop([]))
             self.assertFalse(backend.isSingleFolderDrop([str(base / "missing")]))
+
+
+class WindowGeometryTests(unittest.TestCase):
+    def test_first_launch_on_1920x1080_at_125_percent_fits_above_taskbar(self):
+        g = resolve_window_geometry(None, 1536, 825)
+        self.assertEqual(g["w"], 1280)
+        self.assertLessEqual(g["h"], round(825 * 0.85))
+        self.assertEqual(g["x"], round((1536 - g["w"]) / 2))
+        self.assertGreaterEqual(g["y"], 0)
+        self.assertLessEqual(g["y"] + g["h"], 825)
+        self.assertGreaterEqual(g["min_w"], 1000)
+        self.assertLessEqual(g["min_h"], g["h"])
+        self.assertFalse(g["maximized"])
+
+    def test_large_screen_keeps_1280x840_default(self):
+        g = resolve_window_geometry(None, 1920, 1040)
+        self.assertEqual((g["w"], g["h"]), (1280, 840))
+        self.assertEqual((g["min_w"], g["min_h"]), (1000, 680))
+
+    def test_saved_size_larger_than_screen_is_clamped_and_positioned_inside(self):
+        # 150% scaling on 1920x1080 -> 1280x720 logical, ~678 usable height.
+        g = resolve_window_geometry(
+            {"x": -500, "y": -200, "w": 2400, "h": 1800, "maximized": True},
+            1280, 678, 0, 0,
+        )
+        self.assertLessEqual(g["w"], 1280)
+        self.assertLessEqual(g["h"], 678)
+        self.assertLessEqual(g["min_w"], g["w"])
+        self.assertLessEqual(g["min_h"], g["h"])
+        self.assertGreaterEqual(g["x"], 0)
+        self.assertGreaterEqual(g["y"], 0)
+        self.assertLessEqual(g["x"] + g["w"], 1280)
+        self.assertLessEqual(g["y"] + g["h"], 678)
+        self.assertTrue(g["maximized"])
+
+    def test_negative_saved_position_kept_when_visible(self):
+        g = resolve_window_geometry(
+            {"x": -1200, "y": 50, "w": 1000, "h": 700, "maximized": False},
+            4000, 2000, 0, 0,
+        )
+        # Fully off-screen positions are pulled back into the visible area.
+        self.assertGreaterEqual(g["x"], 0)
+        self.assertGreaterEqual(g["y"], 50)
 
 
 if __name__ == "__main__":

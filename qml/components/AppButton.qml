@@ -28,7 +28,12 @@ Button {
     readonly property color bg: {
         if (!enabled) {
             if (variant === "primary" || variant === "danger" || variant === "dark") return "#DFE4DF"
-            return "transparent"
+            if (variant === "secondary") return Theme.surface
+            // Transparent variants keep their resting RGB at alpha 0 so enabling
+            // never fades through dark smoke.
+            if (variant === "quietDanger") return Qt.rgba(0.965, 0.886, 0.855, 0.0)
+            if (variant === "onDark") return Qt.rgba(1, 1, 1, 0.0)
+            return Qt.rgba(0.07, 0.09, 0.1, 0.0)
         }
         if (variant === "primary") return down ? Theme.cobaltDeep : (hovered ? "#1E45C4" : Theme.cobalt)
         if (variant === "danger") return down ? Theme.dangerDeep : (hovered ? "#AD3D27" : Theme.danger)
@@ -55,12 +60,43 @@ Button {
         return "transparent"
     }
 
+    // Keep live consumers of bg/edge so their bindings re-evaluate even though
+    // bgRect.color is assigned imperatively (manual assignment breaks bindings).
+    property color bgWatch: bg
+    property color edgeWatch: edge
+
+    function fadeColors() {
+        bgColorAnim.stop()
+        edgeColorAnim.stop()
+        bgColorAnim.to = bg
+        edgeColorAnim.to = edge
+        bgColorAnim.start()
+        edgeColorAnim.start()
+    }
+
+    function snapColors() {
+        bgColorAnim.stop()
+        edgeColorAnim.stop()
+        bgRect.color = bg
+        bgRect.border.color = edge
+    }
+
+    function stateChangedSnap() {
+        // enabled/variant notify handlers run before bg re-evaluates; run after
+        // the binding pass (still before the next frame is drawn) and snap.
+        Qt.callLater(snapColors)
+    }
+
+    onBgWatchChanged: fadeColors()
+    onEdgeWatchChanged: fadeColors()
+
+    ColorAnimation { id: bgColorAnim; target: bgRect; property: "color"; duration: 110 }
+    ColorAnimation { id: edgeColorAnim; target: bgRect; property: "border.color"; duration: 110 }
+
     background: Rectangle {
+        id: bgRect
         radius: root.radius
-        color: root.bg
         border.width: root.edge === "transparent" ? 0 : 1
-        border.color: root.edge
-        Behavior on color { ColorAnimation { duration: 110 } }
     }
 
     contentItem: Item {
@@ -93,6 +129,8 @@ Button {
         cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
 
+    Component.onCompleted: snapColors()
+
     onHoveredChanged: {
         if (hovered && tip !== "") tipTimer.restart()
         else {
@@ -107,11 +145,13 @@ Button {
         }
     }
     onEnabledChanged: {
+        stateChangedSnap()
         if (!enabled) {
             tipTimer.stop()
             tipBubble.close()
         }
     }
+    onVariantChanged: stateChangedSnap()
 
     Timer {
         id: tipTimer

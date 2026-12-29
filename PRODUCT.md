@@ -36,7 +36,7 @@ Mixed local folders and external drives; sessions may contain photos, video clip
 - Safety: moves, deletes and remove-from-list are undoable within the current session (undoing a delete restores the file from OS trash to its original path; removing only restores the list item; undo stack is not persisted); deletes go to the OS trash after confirmation by default (Enter confirms, Esc cancels); remove-from-list only drops the session item; never overwrite. Progress restore reports missing paths in a top-centre toast; clearing the queue asks for confirmation and resets session/progress without touching files.
 - Completion: after the list empties, a minimal receipt surface offers only continue (pick files or drop more) and back to start; detailed guidance lives in README, not on the surface. Progress record is cleared on entering this surface.
 - Supported: common video containers via Qt FFmpeg; images incl. JPEG/PNG/WebP/GIF/HEIC/AVIF/TIFF/SVG. Filmstrip photos and video covers render whole (uncropped, black bars) on dark cells; video covers are extracted lazily and cached. Playback never auto-starts: a still cover is the poster until 开始 is pressed. Filmstrip progress count toggles between numbers and percent on click; slot context menu and hover tips display assigned shortcuts (1–8).
-- Constraints: desktop window, min 1000×680; Chinese UI; no RAW, crop/rotate, or library management.
+- Constraints: desktop window, default up to 1280×840 (capped at 85% of screen available area), min 1000×680 scaled down on small logical screens; maximized sessions keep their pre-maximize size for restore; Chinese UI; no RAW, crop/rotate, or library management.
 
 ## Evidence on Hand
 

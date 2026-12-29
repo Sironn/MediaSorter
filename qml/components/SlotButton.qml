@@ -13,6 +13,8 @@ Item {
     property bool hovered: false
     property bool dropReady: false
     property bool dropHovered: false
+    property bool removing: false
+    transformOrigin: Item.Center
 
     signal moveRequested(int index)
     signal bindRequested(int index)
@@ -39,11 +41,43 @@ Item {
     }
 
     onHoveredChanged: {
-        if (hovered) tipTimer.restart()
+        if (hovered && !root.removing) tipTimer.restart()
         else {
             tipTimer.stop()
             tipBubble.close()
         }
+    }
+
+    onRemovingChanged: {
+        tipTimer.stop()
+        tipBubble.close()
+        if (root.removing) {
+            if (menu.opened) menu.close()
+            shakePhaseTimer.restart()
+        } else {
+            shakePhaseTimer.stop()
+            shakeAnim.stop()
+            root.rotation = 0
+        }
+    }
+
+    Timer {
+        id: shakePhaseTimer
+        interval: 43 * (root.slotIndex % 5)
+        repeat: false
+        onTriggered: {
+            if (root.removing) {
+                root.rotation = 1.5
+                shakeAnim.start()
+            }
+        }
+    }
+
+    SequentialAnimation {
+        id: shakeAnim
+        loops: Animation.Infinite
+        NumberAnimation { target: root; property: "rotation"; from: 1.6; to: -1.6; duration: 170; easing.type: Easing.InOutSine }
+        NumberAnimation { target: root; property: "rotation"; from: -1.6; to: 1.6; duration: 170; easing.type: Easing.InOutSine }
     }
 
     Rectangle {
@@ -107,6 +141,7 @@ Item {
     MouseArea {
         anchors.fill: parent
         anchors.rightMargin: 28
+        enabled: !root.removing
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         cursorShape: Qt.PointingHandCursor
@@ -128,6 +163,7 @@ Item {
 
     Item {
         objectName: "slotMoreButton"
+        visible: !root.removing
         anchors.right: parent.right
         anchors.top: parent.top
         width: 28
@@ -135,16 +171,22 @@ Item {
         z: 3
 
         Rectangle {
-            anchors.centerIn: parent
-            width: 24
-            height: 24
-            radius: 4
-            color: moreArea.containsMouse ? Qt.rgba(0.07, 0.09, 0.1, 0.07) : "transparent"
+            id: moreWash
+            anchors.right: parent.right
+            anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            width: 20
+            height: 20
+            radius: 5
+            color: (moreArea.containsMouse || menu.opened)
+                   ? Qt.rgba(0.07, 0.09, 0.1, 0.07) : Qt.rgba(0.07, 0.09, 0.1, 0)
+            Behavior on color { ColorAnimation { duration: 110 } }
+
             Icon {
                 anchors.centerIn: parent
                 name: "dots"
                 size: 15
-                color: moreArea.containsMouse ? Theme.ink : Theme.inkFaint
+                color: (moreArea.containsMouse || menu.opened) ? Theme.ink : Theme.inkFaint
             }
         }
 
@@ -170,8 +212,63 @@ Item {
         interval: 420
         repeat: false
         onTriggered: {
-            if (root.hovered && !menu.opened) {
+            if (root.hovered && !root.removing && !menu.opened) {
                 tipBubble.showFor(root, root.tipLabel(), root.slotData.shortcut || root.slotData.key || "", false)
+            }
+        }
+    }
+
+    // Swallows body/right-clicks while in remove mode; only the badge deletes.
+    MouseArea {
+        anchors.fill: parent
+        visible: root.removing
+        enabled: root.removing
+        z: 15
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        cursorShape: Qt.ArrowCursor
+        onPressed: (mouse) => { mouse.accepted = true }
+        onClicked: (mouse) => { mouse.accepted = true }
+    }
+
+    Rectangle {
+        id: removeBadge
+        objectName: "slotRemoveBadge"
+        x: root.width - width - 4
+        y: 4
+        width: 20
+        height: 20
+        radius: 5
+        z: 20
+        visible: root.removing
+        rotation: -root.rotation
+        color: badgeArea.containsMouse ? Theme.dangerSoft : Theme.surfaceHigh
+        border.width: 1
+        border.color: badgeArea.containsMouse ? Theme.danger : Theme.lineStrong
+
+        Behavior on color { ColorAnimation { duration: 110 } }
+        Behavior on border.color { ColorAnimation { duration: 110 } }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 10
+            height: 2
+            radius: 1
+            color: badgeArea.containsMouse ? Theme.danger : Theme.ink
+            Behavior on color { ColorAnimation { duration: 110 } }
+        }
+
+        MouseArea {
+            id: badgeArea
+            anchors.fill: parent
+            anchors.margins: -3
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.PointingHandCursor
+            onClicked: (mouse) => {
+                mouse.accepted = true
+                tipBubble.close()
+                root.removeRequested(root.slotIndex)
             }
         }
     }
