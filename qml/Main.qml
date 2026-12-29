@@ -7,18 +7,29 @@ import "theme.js" as Theme
 Window {
     id: window
     visible: true
-    width: Math.max(1000, backend.windowW)
-    height: Math.max(680, backend.windowH)
-    minimumWidth: 1000
-    minimumHeight: 680
-    x: backend.windowX >= 0 ? backend.windowX : Math.round((Screen.width - width) / 2)
-    y: backend.windowY >= 0 ? backend.windowY : Math.round((Screen.height - height) / 2)
+    width: backend.windowW
+    height: backend.windowH
+    minimumWidth: backend.windowMinW
+    minimumHeight: backend.windowMinH
+    x: backend.windowX
+    y: backend.windowY
     title: backend.page === "workspace" && backend.currentInfo.name
            ? "MediaSorter — " + backend.currentInfo.name : "MediaSorter"
     color: Theme.paper
 
     property bool dragging: false
     property bool dragSingleFolder: false
+    property rect normalGeometry: Qt.rect(backend.windowX, backend.windowY, backend.windowW, backend.windowH)
+
+    function rememberNormalGeometry() {
+        if (visibility !== Window.Maximized && visibility !== Window.FullScreen)
+            normalGeometry = Qt.rect(x, y, width, height)
+    }
+
+    onXChanged: rememberNormalGeometry()
+    onYChanged: rememberNormalGeometry()
+    onWidthChanged: rememberNormalGeometry()
+    onHeightChanged: rememberNormalGeometry()
 
     Component.onCompleted: {
         if (backend.windowMaximized) showMaximized()
@@ -30,7 +41,9 @@ Window {
     }
 
     onClosing: {
-        backend.saveWindow(x, y, width, height, visibility === Window.Maximized)
+        var maximized = visibility === Window.Maximized
+        var r = maximized ? normalGeometry : Qt.rect(x, y, width, height)
+        backend.saveWindow(r.x, r.y, r.width, r.height, maximized)
         backend.flushProgress()
     }
 

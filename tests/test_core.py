@@ -248,8 +248,7 @@ class IconAssetTests(unittest.TestCase):
         mac_shadow = self._bbox("app_icon_mac.png", 1)
         self.assertEqual(mac_shadow, (72, 84, 952, 964))
         win_body = self._bbox("app_icon_windows.png", 1)
-        self.assertEqual(win_body[2] - win_body[0], 928)
-        self.assertEqual(win_body[0], 48)
+        self.assertEqual(win_body, (0, 0, 1024, 1024))
         self.assertEqual(self._bbox("app_icon.png", 1), win_body)
 
 

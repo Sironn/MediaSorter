@@ -13,9 +13,10 @@ Item {
 
     onVisibleChanged: {
         if (!visible && dragActive) updateDrag(false, 0, 0, false)
+        if (!visible) root.removingSlots = false
     }
 
-    readonly property real deckHeight: Math.max(248, Math.min(276, height * 0.305))
+    readonly property real deckHeight: Math.max(270, Math.min(294, height * 0.32))
     readonly property var current: backend.currentInfo
     readonly property int total: backend.playlist.length
     readonly property int handledCount: backend.movedCount + backend.deletedCount + backend.removedCount
@@ -24,6 +25,7 @@ Item {
     property bool showPercent: false
 
     // Workspace-only drag routing: stage = list operation, slot buttons = folder binding.
+    property bool removingSlots: false
     property bool dragActive: false
     property bool dragSingleFolder: false
     property string dragZone: ""
@@ -89,6 +91,7 @@ Item {
     }
 
     function openSettings() {
+        root.removingSlots = false
         if (stage.playing) stage.togglePlayback()
         backend.openSettings()
     }
@@ -115,6 +118,7 @@ Item {
     }
 
     function updateDrag(active, px, py, singleFolder) {
+        if (active) root.removingSlots = false
         root.dragActive = active
         root.dragSingleFolder = active && singleFolder
         if (!active) {
@@ -185,9 +189,17 @@ Item {
             width: 0; height: 0
             Shortcut {
                 sequence: modelData.shortcutSeq || ""
-                enabled: root.visible && modelData.shortcutSeq !== "" && !root.shortcutBlocked
+                enabled: root.visible && !root.removingSlots && modelData.shortcutSeq !== "" && !root.shortcutBlocked
                 onActivated: root.activateSlot(modelData.index)
             }
+        }
+    }
+
+    Connections {
+        target: backend
+        function onPageChanged() { root.removingSlots = false }
+        function onSlotsChanged() {
+            if (backend.slots.length === 0) root.removingSlots = false
         }
     }
 
@@ -681,14 +693,14 @@ Item {
             RowLayout {
                 objectName: "customRow"
                 Layout.fillWidth: true
-                Layout.preferredHeight: 50
+                Layout.preferredHeight: 60
                 spacing: 6
 
                 Item {
                     id: slotsArea
                     objectName: "slotsArea"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 48
+                    Layout.preferredHeight: 60
                     Layout.alignment: Qt.AlignVCenter
                     clip: true
 
@@ -700,18 +712,25 @@ Item {
                         clip: true
                         model: backend.slots
                         boundsBehavior: Flickable.StopAtBounds
-                        delegate: SlotButton {
+                        delegate: Item {
                             width: 166
-                            height: 48
-                            slotData: modelData
-                            slotIndex: modelData.index
-                            dropReady: root.dragActive && root.dragSingleFolder
-                            dropHovered: root.dragActive && root.dragSingleFolder && root.dragSlot === modelData.index
-                            onMoveRequested: (index) => root.requestMove(index)
-                            onBindRequested: (index) => root.bindSlot(index)
-                            onShortcutRequested: (index) => root.openShortcutDialog(index)
-                            onClearRequested: (index) => backend.clearSlot(index)
-                            onRemoveRequested: (index) => backend.removeSlot(index)
+                            height: 60
+
+                            SlotButton {
+                                y: 6
+                                width: 166
+                                height: 48
+                                slotData: modelData
+                                slotIndex: modelData.index
+                                removing: root.removingSlots
+                                dropReady: root.dragActive && root.dragSingleFolder
+                                dropHovered: root.dragActive && root.dragSingleFolder && root.dragSlot === modelData.index
+                                onMoveRequested: (index) => root.requestMove(index)
+                                onBindRequested: (index) => root.bindSlot(index)
+                                onShortcutRequested: (index) => root.openShortcutDialog(index)
+                                onClearRequested: (index) => backend.clearSlot(index)
+                                onRemoveRequested: (index) => backend.removeSlot(index)
+                            }
                         }
                     }
 
@@ -727,6 +746,7 @@ Item {
                 }
 
                 AppButton {
+                    objectName: "addSlotButton"
                     variant: "secondary"
                     iconName: "plus"
                     text: ""
@@ -734,16 +754,18 @@ Item {
                     horizPad: 11
                     implicitHeight: 42
                     radius: 6
-                    enabled: backend.slots.length < 8
+                    enabled: backend.slots.length < 8 && !root.removingSlots
                     Layout.alignment: Qt.AlignVCenter
                     tip: backend.slots.length < 8 ? "添加归档按钮" : "最多 8 个归档按钮"
                     onClicked: {
+                        if (root.removingSlots) return
                         var added = backend.addSlot()
                         if (added >= 0) root.bindSlot(added)
                     }
                 }
 
                 AppButton {
+                    objectName: "removeSlotModeButton"
                     variant: "secondary"
                     iconName: "minus"
                     text: ""
@@ -753,8 +775,8 @@ Item {
                     radius: 6
                     enabled: backend.slots.length > 0
                     Layout.alignment: Qt.AlignVCenter
-                    tip: "移除最后一个归档按钮"
-                    onClicked: backend.removeLastSlot()
+                    tip: root.removingSlots ? "退出移除模式" : "移除归档按钮"
+                    onClicked: root.removingSlots = !root.removingSlots
                 }
             }
         }

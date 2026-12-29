@@ -35,6 +35,9 @@ Item {
         anchors.fill: parent
         orientation: ListView.Horizontal
         spacing: 8
+        // Keep the 4px outer ring outside the frame inside the horizontal clip area.
+        leftMargin: 3
+        rightMargin: 3
         clip: true
         model: backend.playlist
         boundsBehavior: Flickable.StopAtBounds
@@ -60,8 +63,7 @@ Item {
             // Soft active ring behind the frame
             Rectangle {
                 anchors.horizontalCenter: frame.horizontalCenter
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.verticalCenterOffset: -9
+                y: frame.y - 4
                 width: frame.width + 8
                 height: frame.height + 8
                 radius: 7
@@ -74,8 +76,8 @@ Item {
             Rectangle {
                 id: frame
                 anchors.horizontalCenter: parent.horizontalCenter
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.verticalCenterOffset: -9
+                // 4px top space keeps the 4px outer ring (y = frame.y - 4) non-negative.
+                y: Math.max(4, Math.round((tile.height - 108) / 2))
                 width: 112
                 height: 82
                 radius: 4
@@ -211,7 +213,7 @@ Item {
 
             Text {
                 anchors.top: frame.bottom
-                anchors.topMargin: 4
+                anchors.topMargin: 5
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 112
                 text: modelData.name

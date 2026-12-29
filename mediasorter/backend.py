@@ -9,8 +9,8 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QObject, Property, QSize, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtCore import QCoreApplication, QObject, Property, QSize, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QGuiApplication, QImage, QImageReader
 from PySide6.QtQuick import QQuickImageProvider
 
 from . import core
@@ -103,6 +103,60 @@ def _smooth():
     return Qt.TransformationMode.SmoothTransformation
 
 
+DEFAULT_WINDOW_W = 1280
+DEFAULT_WINDOW_H = 840
+MIN_WINDOW_W = 1000
+MIN_WINDOW_H = 680
+
+
+def resolve_window_geometry(saved: dict | None, avail_w: int, avail_h: int,
+                            origin_x: int = 0, origin_y: int = 0) -> dict:
+    """Fit default/restored window size into the screen's usable area (above taskbar)."""
+    avail_w = max(480, int(avail_w))
+    avail_h = max(360, int(avail_h))
+    saved = saved if isinstance(saved, dict) else {}
+
+    default_w = round(min(DEFAULT_WINDOW_W, avail_w * 0.85))
+    default_h = round(min(DEFAULT_WINDOW_H, avail_h * 0.85))
+    min_w = min(MIN_WINDOW_W, default_w, avail_w)
+    min_h = min(MIN_WINDOW_H, default_h, avail_h)
+
+    raw_w = saved.get("w")
+    raw_h = saved.get("h")
+    if isinstance(raw_w, (int, float)) and isinstance(raw_h, (int, float)) and raw_w > 0 and raw_h > 0:
+        w = max(min_w, min(int(raw_w), avail_w))
+        h = max(min_h, min(int(raw_h), avail_h))
+    else:
+        w, h = default_w, default_h
+
+    raw_x, raw_y = saved.get("x"), saved.get("y")
+    has_pos = (isinstance(raw_x, (int, float)) and isinstance(raw_y, (int, float)))
+    x = int(raw_x) if has_pos else origin_x + round((avail_w - w) / 2)
+    y = int(raw_y) if has_pos else origin_y + round((avail_h - h) / 2)
+    x = max(origin_x, min(x, origin_x + avail_w - w))
+    y = max(origin_y, min(y, origin_y + avail_h - h))
+
+    return {
+        "x": x,
+        "y": y,
+        "w": w,
+        "h": h,
+        "min_w": min_w,
+        "min_h": min_h,
+        "maximized": bool(saved.get("maximized", False)),
+    }
+
+
+def _available_screen_rect() -> tuple[int, int, int, int]:
+    app = QCoreApplication.instance()
+    if isinstance(app, QGuiApplication):
+        screen = app.primaryScreen()
+        if screen is not None:
+            g = screen.availableGeometry()
+            return g.x(), g.y(), g.width(), g.height()
+    return (0, 0, 1920, 1040)
+
+
 class MediaSorterBackend(QObject):
     playlistChanged = Signal()
     currentChanged = Signal()
@@ -123,6 +177,7 @@ class MediaSorterBackend(QObject):
         super().__init__(parent)
         self._config_path = config_path
         self._settings = core.load_settings(config_path)
+        self._win_geom = self._compute_window_geom()
         self._slots = [dict(s) for s in self._settings["slots"]][:core.MAX_SLOTS]
         self._ensure_slot_shortcuts()
         self._playlist = []
@@ -334,14 +389,17 @@ class MediaSorterBackend(QObject):
 
     # window geometry -----------------------------------------------------
 
-    def _window(self):
-        return self._settings.get("window") or {}
+    def _compute_window_geom(self) -> dict:
+        ox, oy, aw, ah = _available_screen_rect()
+        return resolve_window_geometry(self._settings.get("window"), aw, ah, ox, oy)
 
-    windowX = Property(int, lambda self: int(self._window().get("x", -1)), constant=True)
-    windowY = Property(int, lambda self: int(self._window().get("y", -1)), constant=True)
-    windowW = Property(int, lambda self: int(self._window().get("w", 1280)), constant=True)
-    windowH = Property(int, lambda self: int(self._window().get("h", 840)), constant=True)
-    windowMaximized = Property(bool, lambda self: bool(self._window().get("maximized", False)), constant=True)
+    windowX = Property(int, lambda self: self._win_geom["x"], constant=True)
+    windowY = Property(int, lambda self: self._win_geom["y"], constant=True)
+    windowW = Property(int, lambda self: self._win_geom["w"], constant=True)
+    windowH = Property(int, lambda self: self._win_geom["h"], constant=True)
+    windowMinW = Property(int, lambda self: self._win_geom["min_w"], constant=True)
+    windowMinH = Property(int, lambda self: self._win_geom["min_h"], constant=True)
+    windowMaximized = Property(bool, lambda self: self._win_geom["maximized"], constant=True)
 
     def _get_media_filter(self):
         exts = sorted(core.IMAGE_EXTS | core.VIDEO_EXTS)
