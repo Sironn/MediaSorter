@@ -93,6 +93,11 @@ Item {
         backend.openSettings()
     }
 
+    function openMediaMenu(path, px, py) {
+        if (!path) return
+        mediaMenu.openFor(path, px, py, root.width, root.height)
+    }
+
     function hitTestDrop(px, py, singleFolder) {
         var sr = root.stageDropRect
         if (px >= sr.x && py >= sr.y && px <= sr.x + sr.width && py <= sr.y + sr.height)
@@ -163,6 +168,7 @@ Item {
 
     readonly property bool shortcutBlocked: confirmDialog.opened || clearDialog.opened
                                             || slotDialog.opened || shortcutDialog.active
+                                            || mediaMenu.opened
 
     Shortcut { sequences: [StandardKey.Undo]; enabled: root.visible && !root.shortcutBlocked; onActivated: root.requestUndo() }
     Shortcut { sequence: "Space"; enabled: root.visible && !root.shortcutBlocked; onActivated: stage.togglePlayback() }
@@ -415,6 +421,11 @@ Item {
             MediaStage {
                 id: stage
                 anchors.fill: parent
+                onContextMenuRequested: (x, y) => {
+                    if (!root.current || !root.current.path) return
+                    var p = stage.mapToItem(root, x, y)
+                    root.openMediaMenu(root.current.path, p.x, p.y)
+                }
             }
         }
     }
@@ -555,8 +566,15 @@ Item {
             }
 
             Filmstrip {
+                id: filmstrip
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                onContextMenuRequested: (index, fx, fy) => {
+                    var entry = backend.playlist[index]
+                    if (!entry) return
+                    var p = filmstrip.mapToItem(root, fx, fy)
+                    root.openMediaMenu(entry.path, p.x, p.y)
+                }
             }
 
             // Fixed transport / list actions on their own row
@@ -841,6 +859,13 @@ Item {
                 }
             }
         }
+    }
+
+    MediaMenu {
+        id: mediaMenu
+        objectName: "mediaMenu"
+        labelText: backend.revealLabel
+        onRevealRequested: (path) => backend.revealFile(path)
     }
 
     FolderDialog {
